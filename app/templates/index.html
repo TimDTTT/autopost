@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}帖子{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>帖子</h1>
+  {% if clients|length > 1 %}
+  <form method="get">
+    <select name="client_id" onchange="this.form.submit()" aria-label="店铺">
+      <option value="">全部店铺</option>
+      {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id == client_id }}>{{ c.name }}</option>{% endfor %}
+    </select>
+  </form>
+  {% endif %}
+  {% if ai_enabled() %}<a class="btn" href="/ai{{ '?client_id=%s' % client_id if client_id }}">AI 生成</a>{% endif %}
+  <a class="btn primary" href="/posts/new{{ '?client_id=%s' % client_id if client_id }}">新帖</a>
+</div>
+
+<div class="list">
+  {% for p in posts %}
+  <a class="item" href="/posts/{{ p.id }}">
+    <div class="body">
+      <div class="title">{{ (p.text.strip().split('\n')[0] if p.text.strip()) or '—' }}</div>
+      <div class="meta">
+        {{ p.client_name }}
+        {%- for pl in p.platforms %} · {{ PLATFORMS[pl] }}{% endfor %}
+        {%- if p.media %} · {{ p.media|length }} {{ '个视频' if is_video(p.media[0]) else '张图' }}{% endif %}
+        {%- if p.scheduled_at %} · {{ p.scheduled_at|localtime }}{% endif %}
+      </div>
+      {% for r in p.errors %}<div class="error">{{ PLATFORMS[r.platform] }}：{{ r.error }}</div>{% endfor %}
+    </div>
+    <span class="status s-{{ p.status }}">{{ STATUS_LABEL[p.status] }}</span>
+  </a>
+  {% else %}
+  <div class="empty">还没有帖子</div>
+  {% endfor %}
+</div>
+{% endblock %}

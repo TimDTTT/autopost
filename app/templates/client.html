@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}{{ client.name }}{% endblock %}
+{% block content %}
+<div class="head">
+  <a class="quiet btn" href="/clients" aria-label="返回">←</a>
+  <h1>{{ client.name }}</h1>
+  <a class="btn" href="/posts/new?client_id={{ client.id }}">新帖</a>
+</div>
+
+<form method="post" action="/clients/{{ client.id }}" id="client-form">
+  <label class="field"><span>名称</span><input type="text" name="name" value="{{ client.name }}" required></label>
+  <label class="field"><span>介绍</span><textarea name="description" rows="5">{{ client.description }}</textarea></label>
+  <div class="grid">
+    <label class="field"><span>语言</span><input type="text" name="languages" value="{{ client.languages }}"></label>
+    <label class="field"><span>语气</span><input type="text" name="tone" value="{{ client.tone }}"></label>
+  </div>
+
+  <h2>Facebook</h2>
+  <div class="grid">
+    <label class="field"><span>主页 ID</span><input type="text" name="fb_page_id" value="{{ client.fb_page_id }}"></label>
+    <label class="field"><span>主页 Token</span>
+      <input type="password" name="fb_page_token" autocomplete="off" placeholder="{{ '••••••••' if client.fb_page_token }}"></label>
+  </div>
+
+  {% if messenger_ready() %}
+  <h2>Messenger</h2>
+  <div class="field"><label class="chip"><input type="checkbox" name="auto_reply" value="1" {{ 'checked' if client.auto_reply }}>AI 自动回复</label></div>
+  <label class="field"><span>回复规则</span><textarea name="reply_instructions" rows="3">{{ client.reply_instructions or '' }}</textarea></label>
+  <label class="field"><span>备用回复</span><input type="text" name="away_message" value="{{ client.away_message or '' }}"></label>
+  {% else %}
+  <input type="hidden" name="auto_reply" value="{{ '1' if client.auto_reply }}">
+  <input type="hidden" name="reply_instructions" value="{{ client.reply_instructions or '' }}">
+  <input type="hidden" name="away_message" value="{{ client.away_message or '' }}">
+  {% endif %}
+
+  <div class="bar" style="margin-top:20px"><button class="primary">保存</button></div>
+</form>
+
+<h2>TikTok</h2>
+{% if client.tt_access_token %}
+<div class="bar">
+  <span class="status s-live">{{ '@' ~ client.tt_username if client.tt_username else '已连接' }}</span>
+  <span class="spacer"></span>
+  <a class="btn" href="/clients/{{ client.id }}/tiktok/connect">重新连接</a>
+  <form class="inline" method="post" action="/clients/{{ client.id }}/tiktok/disconnect"><button class="quiet danger">断开</button></form>
+</div>
+{% elif tiktok_ready() %}
+<a class="btn" href="/clients/{{ client.id }}/tiktok/connect">连接 TikTok</a>
+{% else %}
+<span class="status">未配置</span>
+{% endif %}
+
+<form method="post" action="/clients/{{ client.id }}/delete" style="margin-top:48px"
+      onsubmit="return confirm('删除这个店铺和它的所有帖子、对话记录？')">
+  <button class="quiet danger">删除店铺</button>
+</form>
+{% endblock %}

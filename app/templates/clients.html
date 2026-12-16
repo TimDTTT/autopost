@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}店铺{% endblock %}
+{% block content %}
+<div class="head"><h1>店铺</h1></div>
+
+<form method="post" action="/clients" class="bar" style="margin-bottom:20px">
+  <input type="text" name="name" placeholder="店铺名称" required aria-label="店铺名称" style="flex:1">
+  <button class="primary">添加</button>
+</form>
+
+<div class="list">
+  {% for c in clients %}
+  {% set on = [] %}
+  {% if c.fb_page_id and c.fb_page_token %}{% set _ = on.append('Facebook') %}{% endif %}
+  {% if c.tt_access_token %}{% set _ = on.append('TikTok' ~ (' @' ~ c.tt_username if c.tt_username else '')) %}{% endif %}
+  {% if c.auto_reply %}{% set _ = on.append('自动回复') %}{% endif %}
+  <a class="item" href="/clients/{{ c.id }}">
+    <div class="body">
+      <div class="title">{{ c.name }}</div>
+      <div class="meta">{{ on|join(' · ') or '未连接' }}</div>
+    </div>
+  </a>
+  {% endfor %}
+</div>
+{% endblock %}

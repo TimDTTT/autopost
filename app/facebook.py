@@ -1,0 +1,101 @@
+"""Facebook 主页发帖（Graph API）。需要主页的 Page Access Token。"""
+import mimetypes
+from pathlib import Path
+
+from . import config, http
+
+
+class FacebookError(Exception):
+    pass
+
+
+def _base(video: bool = False) -> str:
+    host = "graph-video.facebook.com" if video else "graph.facebook.com"
+    return f"https://{host}/{config.FB_GRAPH_VERSION}"
+
+
+def _check(resp) -> dict:
+    try:
+        data = resp.json()
+    except ValueError:
+        raise FacebookError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+    if resp.status_code >= 400 or "error" in data:
+        err = data.get("error", {})
+        raise FacebookError(f"{err.get('message') or resp.text[:300]} (code {err.get('code')})")
+    return data
+
+
+def check_page(page_id: str, token: str) -> str:
+    """测试连接，返回主页名称。"""
+    with http.client() as c:
+        data = _check(c.get(f"{_base()}/{page_id}", params={"fields": "name", "access_token": token}))
+    return data.get("name", page_id)
+
+
+def _upload_photo(c, page_id, token, path: Path, caption: str | None, published: bool) -> dict:
+    mime = mimetypes.guess_type(path.name)[0] or "image/jpeg"
+    data = {"access_token": token, "published": "true" if published else "false"}
+    if caption:
+        data["message"] = caption
+    with path.open("rb") as f:
+        return _check(c.post(f"{_base()}/{page_id}/photos", data=data,
+                             files={"source": (path.name, f, mime)}))
+
+
+def post(page_id: str, token: str, text: str, images: list[Path], video: Path | None) -> str:
+    """发一条帖子，返回 Facebook 的帖子 ID。"""
+    if not page_id or not token:
+        raise FacebookError("这个客户还没填写 Facebook 主页 ID 和 Token")
+    with http.client(timeout=600) as c:
+        if video:
+            mime = mimetypes.guess_type(video.name)[0] or "video/mp4"
+            with video.open("rb") as f:
+                data = _check(c.post(f"{_base(video=True)}/{page_id}/videos",
+                                     data={"access_token": token, "description": text},
+                                     files={"source": (video.name, f, mime)}))
+            return str(data.get("id", ""))
+
+        if len(images) == 1:
+            data = _upload_photo(c, page_id, token, images[0], text, published=True)
+            return str(data.get("post_id") or data.get("id", ""))
+
+        if images:
+            ids = [_upload_photo(c, page_id, token, p, None, published=False)["id"] for p in images]
+            form = {"access_token": token, "message": text}
+            for i, media_id in enumerate(ids):
+                form[f"attached_media[{i}]"] = f'{{"media_fbid":"{media_id}"}}'
+            data = _check(c.post(f"{_base()}/{page_id}/feed", data=form))
+            return str(data.get("id", ""))
+
+        if not text.strip():
+            raise FacebookError("帖子没有文字也没有图片/视频")
+        data = _check(c.post(f"{_base()}/{page_id}/feed", data={"access_token": token, "message": text}))
+        return str(data.get("id", ""))
+
+
+# ---------- Messenger ----------
+def send_message(token: str, psid: str, text: str) -> str:
+    """回复一条 Messenger 消息，返回 message_id。只能在客户最后一条消息后 24 小时内回复。"""
+    with http.client(timeout=60) as c:
+        data = _check(c.post(f"{_base()}/me/messages", params={"access_token": token}, json={
+            "recipient": {"id": psid},
+            "messaging_type": "RESPONSE",
+            "message": {"text": text[:2000]},
+        }))
+    return str(data.get("message_id", ""))
+
+
+def typing_on(token: str, psid: str):
+    try:
+        with http.client(timeout=15) as c:
+            c.post(f"{_base()}/me/messages", params={"access_token": token},
+                   json={"recipient": {"id": psid}, "sender_action": "typing_on"})
+    except Exception:  # noqa: BLE001 - 打字提示失败不影响回复
+        pass
+
+
+def subscribe_page(page_id: str, token: str):
+    """让主页把消息事件推送到本系统的 webhook。"""
+    with http.client() as c:
+        _check(c.post(f"{_base()}/{page_id}/subscribed_apps", data={
+            "access_token": token, "subscribed_fields": "messages,messaging_postbacks,message_echoes"}))

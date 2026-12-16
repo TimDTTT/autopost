@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}AI 生成{% endblock %}
+{% block content %}
+<div class="head">
+  <a class="quiet btn" href="/" aria-label="返回">←</a>
+  <h1>AI 生成草稿</h1>
+</div>
+
+<form class="composer" method="post" action="/ai" onsubmit="this.querySelector('.primary').textContent='生成中…'">
+  <div class="top">
+    <select name="client_id" aria-label="店铺">
+      {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id == client_id }}>{{ c.name }}</option>{% endfor %}
+    </select>
+    <span class="spacer"></span>
+    {% for key, label in PLATFORMS.items() %}
+    <label class="chip"><input type="checkbox" name="platforms" value="{{ key }}" {{ 'checked' if key == 'facebook' }}>{{ label }}</label>
+    {% endfor %}
+  </div>
+  <textarea name="topic" aria-label="主题" placeholder="主题" style="min-height:140px" autofocus></textarea>
+  <div class="foot">
+    <label class="bar"><input type="number" name="count" value="7" min="1" max="20" style="width:72px" aria-label="条数"> 条</label>
+    <span class="spacer"></span>
+    <button class="primary" {{ 'disabled' if not ai_enabled() }}>生成</button>
+  </div>
+</form>
+{% endblock %}

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}AutoPost{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{% set path = request.url.path %}
+<div class="app">
+  <aside class="side">
+    <div class="brand">AutoPost</div>
+    <nav class="nav">
+      <a href="/" class="{{ 'on' if path == '/' or path.startswith('/posts') or path == '/ai' }}">帖子</a>
+      <a href="/inbox" class="{{ 'on' if path.startswith('/inbox') }}">收件箱
+        {%- set nh = needs_human_count() %}{% if nh %}<span class="count" title="待人工">{{ nh }}</span>{% endif %}</a>
+      <a href="/clients" class="{{ 'on' if path.startswith('/clients') }}">店铺</a>
+    </nav>
+  </aside>
+  <main class="main">
+    {% block body %}
+    <div class="page">
+      {% include "_toast.html" %}
+      {% block content %}{% endblock %}
+    </div>
+    {% endblock %}
+  </main>
+</div>
+</body>
+</html>

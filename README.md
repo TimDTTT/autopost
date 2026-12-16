@@ -1,1 +1,169 @@
-# autopost
+# AutoPost
+
+多家店的 Facebook 和 TikTok：定时发帖、AI 生成草稿、Messenger AI 自动回复。
+
+- **帖子**：文字、多图或视频，定时发到 Facebook / TikTok；失败可重试，成功的平台不会重发
+- **收件箱**：客户消息由 AI 用客户的语言回复；店主亲自回复后 AI 让开；答不了的转“待人工”
+- **店铺**：每家店一个主页、一个 TikTok 账号、一份资料（AI 只用这份资料）
+- 数据都在 `data/`（SQLite + 上传的图片视频），后台有密码
+
+---
+
+## 一、部署到服务器（Ubuntu 22.04，以首尔服务器为例）
+
+### 1. 装 Docker（装过就跳过）
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+```
+
+### 2. 上传代码并配置
+```bash
+# 把整个 autopost 文件夹传到服务器，例如 /opt/autopost
+cd /opt/autopost
+cp .env.example .env
+nano .env        # 至少改 ADMIN_PASSWORD 和 PUBLIC_BASE_URL
+```
+
+### 3. 启动
+```bash
+docker compose up -d --build
+docker compose logs -f      # 看日志，Ctrl+C 退出
+```
+现在服务在服务器本机的 `127.0.0.1:8000`。
+
+### 4. 配域名和 https（TikTok 必须用 https）
+1. 在 DNS 里加一条 A 记录：`post.548980.online` → 服务器 IP（子域名随你取）
+2. 装 nginx 和证书：
+```bash
+sudo apt install -y nginx certbot python3-certbot-nginx
+sudo cp deploy/nginx-autopost.conf /etc/nginx/sites-available/autopost
+sudo nano /etc/nginx/sites-available/autopost      # 改成你的域名
+sudo ln -s /etc/nginx/sites-available/autopost /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d post.548980.online
+```
+3. 腾讯云安全组放行 80 和 443 端口。
+4. 浏览器打开 `https://post.548980.online`，用 `.env` 里的账号密码登录。
+
+更新代码以后：`docker compose up -d --build`。
+备份：定期把 `data/` 文件夹打包下载。
+
+---
+
+## 二、连接 Facebook 主页
+
+系统用的是**主页的 Page Access Token**。按下面做一次，拿到的主页 token 一般不会过期（除非改密码或撤销授权）。
+
+1. 打开 https://developers.facebook.com → 我的应用 → 创建应用（类型选“企业/Business”）。
+2. 打开 **Graph API Explorer**（工具 → Graph API Explorer），右上角选你的应用。
+3. 加权限：`pages_show_list`、`pages_read_engagement`、`pages_manage_posts`，点 **Generate Access Token**，登录并勾选要管理的主页。
+4. 把这个短期 token 变成长期：打开 **Access Token Debugger**，粘贴 token → 点 **Extend Access Token**，复制新的长期 token。
+5. 回到 Graph API Explorer，用长期 token 请求 `me/accounts`，返回结果里每个主页都有 `id` 和 `access_token`。
+6. 在后台 **店铺** 里填：主页 ID = `id`，主页 Token = 那个主页的 `access_token`，点 **保存**。保存时会自动测试连接，成功会显示主页名称。
+
+**给客户的店铺发帖：** 让店主在主页设置里把你的 Facebook 账号加为主页管理员（或有“发帖”权限的角色），然后你按上面第 3–6 步拿到他主页的 token。
+应用在“开发模式”下，只要你本人既是应用管理员、又在主页上有角色，就可以发帖。如果以后要让别人自己授权，需要提交 Meta 应用审核。
+
+---
+
+## 三、连接 TikTok 账号
+
+1. 打开 https://developers.tiktok.com → Manage apps → 创建应用。
+2. 添加产品 **Login Kit** 和 **Content Posting API**（打开 Direct Post）。
+3. 在 Login Kit 里把 Redirect URI 设为：`https://post.548980.online/tiktok/callback`（换成你的域名）。
+4. 权限（scopes）勾选 `user.info.basic` 和 `video.publish`。
+5. 把 Client key 和 Client secret 填进 `.env` 的 `TIKTOK_CLIENT_KEY`、`TIKTOK_CLIENT_SECRET`，然后 `docker compose up -d` 重启。
+6. 后台 → 店铺 → **连接 TikTok**，用这家店的 TikTok 账号登录授权。token 会自动续期。
+
+**重要限制：**
+- **应用没通过 TikTok 审核之前，发出去的内容只能是“仅自己可见”**。系统会自动用 SELF_ONLY，帖子能发成功，但别人看不到。要公开发布，需要在开发者后台提交 Content Posting API 审核。
+- TikTok 只能发**视频或图片**，不能只发文字。
+- **图片帖**是让 TikTok 从你的服务器拉图片，所以要在 TikTok 开发者后台验证域名（URL prefix 填 `https://post.548980.online/media/`）。视频帖是直接上传，不需要验证域名。
+
+---
+
+## 四、Messenger 自动回复
+
+### 1. Meta 应用后台设置（只做一次）
+1. 在第二节创建的应用里，添加产品 **Messenger**。
+2. **应用设置 → 基本**：复制 App ID 和 App Secret，填进 `.env` 的 `FB_APP_ID`、`FB_APP_SECRET`；再自己定一串 `FB_VERIFY_TOKEN`。然后 `docker compose up -d` 重启。
+3. **Messenger → 设置 → Webhooks**：
+   - 回调网址：`https://post.548980.online/webhooks/facebook`
+   - 验证口令：和 `.env` 里的 `FB_VERIFY_TOKEN` 一样
+   - 订阅字段勾选：`messages`、`messaging_postbacks`、`message_echoes`
+4. 重新生成主页 token（第二节第 3 步），权限要**额外加上** `pages_messaging` 和 `pages_manage_metadata`，把新 token 填进店铺设置。
+
+### 2. 每家店
+1. 后台 → 店铺 → 打开 **AI 自动回复**，写好“回复规则”（例如“预订请让客户留日期和电话”“押金 200 万基普”），点 **保存**。保存时会自动订阅这个主页的消息。
+2. 用另一个 Facebook 账号给主页发条消息测试，后台 **收件箱** 里能看到对话和 AI 的回复。
+
+### 3. 工作方式
+- AI 只根据店铺的“介绍”和“回复规则”回答，不会编价格。遇到资料里没有的问题、下单/预订、投诉、要找真人时，会回一句“工作人员会尽快联系您”，然后把对话标成 **待人工**，AI 停止回复这个客户。
+- 店主在 Facebook / Meta Business Suite 里亲自回复了，系统会发现，AI 在这个对话暂停 `HUMAN_PAUSE_HOURS` 小时（默认 12）。
+- 处理完后在对话里点 **恢复 AI**。也可以随时点“暂停 AI”。
+- 没配置 AI 或 AI 出错时，发“备用回复”那句话（同一个客户 12 小时内只发一次）。
+- Meta 规定：客户最后一条消息 24 小时后，主页就不能再主动回复了。
+
+### 4. ⚠️ 重要限制：Meta 审核
+应用在 **开发模式** 下，只有在应用里有角色的人（管理员、开发者、测试员）发的消息才会推送过来，所以你自己测试没问题，**真实客户的消息收不到**。
+要给真实客户用，需要把应用切到 **上线（Live）**，并通过 Meta 应用审核拿到 `pages_messaging` 的高级权限（通常还要做商家验证）。审核时要录屏演示功能，提交前先在开发模式里把流程测通。
+
+---
+
+## 五、配置 AI 生成（可选）
+
+`.env` 里填任何 OpenAI 兼容接口的 `AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL`（例子见 `.env.example`），重启即可。
+
+用法：帖子 → **AI 生成** → 选店铺、写主题（如“下周介绍新到的 SUV，周末优惠”）、条数 → 生成。（配置好 AI 后才会出现这个按钮）
+生成的帖子都是**草稿**。AI 只会用店铺“介绍”里写的信息，缺的真实信息会标成【待补充：xxx】。逐条打开检查、加图、选时间，再点“定时发布”。
+
+---
+
+## 六、日常使用
+
+1. **店铺**：输入名称添加，再点进去填介绍、语言（默认“中文, ລາວ”），绑定 Facebook 和 TikTok。
+2. **新帖**：选店铺和平台 → 写内容 → 添加图片（最多 10 张）或 1 个视频。
+   - 不选时间：按钮是“立即发布”；选了时间：按钮变成“定时发布”；“存草稿”：先不发。
+   - 点图片可以移除它。
+3. **帖子** 列表右侧是状态：草稿 / 待发布 / 已发布 / 部分失败 / 失败，失败原因直接显示在那一行。点进去可以 **重试**，只会重发失败的平台。
+
+时间都按 `.env` 里的 `TIMEZONE`（默认万象时间）。系统每 60 秒检查一次到点的帖子。
+
+---
+
+## 七、常见问题
+
+| 现象 | 原因 / 解决 |
+|---|---|
+| Facebook 报 `Invalid OAuth access token` / code 190 | token 失效（改过密码、撤销了授权）。重新按第二节拿主页 token |
+| Facebook 报权限错误 (code 200) | token 缺 `pages_manage_posts`，或你不是这个主页的管理员 |
+| TikTok 报 `unaudited_client_can_only_post_to_private_accounts` | 应用未审核。账号设成私密可以先测试；要公开发布需要提交审核 |
+| TikTok 图片帖失败 | 没设置 `PUBLIC_BASE_URL`，或域名没在 TikTok 后台验证 |
+| 上传大视频失败 | 调大 nginx 的 `client_max_body_size` 和 `.env` 的 `MAX_UPLOAD_MB` |
+| Meta 后台验证 Webhook 失败 | 域名没 https、`FB_VERIFY_TOKEN` 两边不一致，或改完 .env 没重启 |
+| 收不到客户消息 | 打开自动回复后没点保存（保存时才会订阅）；token 缺 `pages_messaging`；应用还在开发模式（只收得到应用成员的消息） |
+| 收到消息但 AI 不回 | 店铺没打开“AI 自动回复”；对话处于“待人工/暂停”；AI 没配置且没填备用回复 |
+| 帖子状态卡在“失败”，错误写“interrupted” | 发布过程中服务被重启。看平台上是否已经发出，再决定要不要重试 |
+
+---
+
+## 八、开发 / 测试
+
+```bash
+pip install -r requirements.txt pytest
+pytest -q                       # 用模拟的 Facebook/TikTok/Messenger/AI 接口跑完整流程
+ADMIN_PASSWORD=test uvicorn app.main:app --reload
+```
+
+代码结构：
+```
+app/main.py        网页路由 + 定时任务 + Webhook
+app/messenger.py   Messenger 自动回复、人工接管、转人工
+app/publisher.py   到点发帖、记录结果、重试逻辑
+app/facebook.py    Facebook Graph API
+app/tiktok.py      TikTok 登录授权 + Content Posting API
+app/ai.py          AI 生成文案
+app/db.py          SQLite 数据库
+app/templates/     页面（Jinja，无前端框架）
+app/static/style.css  唯一的样式表
+```

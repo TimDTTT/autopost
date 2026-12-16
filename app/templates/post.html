@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% set locked = post.status in ('done', 'posting') %}
+{% block title %}{{ '帖子' if post.id else '新帖' }}{% endblock %}
+{% block content %}
+<div class="head">
+  <a class="quiet btn" href="/" aria-label="返回">←</a>
+  <h1>{{ '新帖' if not post.id else STATUS_LABEL[post.status] }}</h1>
+  {% if post.status in ('failed', 'partial') %}
+  <form class="inline" method="post" action="/posts/{{ post.id }}/retry"><button>重试</button></form>
+  {% endif %}
+</div>
+
+{% if locked %}
+<div class="composer">
+  <div class="top"><b>{% for c in clients if c.id == post.client_id %}{{ c.name }}{% endfor %}</b>
+    <span class="spacer"></span>
+    <span class="muted">{% for pl in post.platforms %}{{ PLATFORMS[pl] }}{{ ' · ' if not loop.last }}{% endfor %}</span></div>
+  <div class="text">{{ post.text }}</div>
+  {% if post.media %}<div class="thumbs">
+    {% for m in post.media %}<div class="thumb">{% if is_video(m) %}<video src="/media/{{ m }}" muted></video>{% else %}<img src="/media/{{ m }}" alt="">{% endif %}</div>{% endfor %}
+  </div>{% endif %}
+</div>
+{% else %}
+<form class="composer" method="post" action="{{ '/posts/%s' % post.id if post.id else '/posts' }}" enctype="multipart/form-data">
+  <div class="top">
+    <select name="client_id" aria-label="店铺">
+      {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id == post.client_id }}>{{ c.name }}</option>{% endfor %}
+    </select>
+    <span class="spacer"></span>
+    {% for key, label in PLATFORMS.items() %}
+    <label class="chip"><input type="checkbox" name="platforms" value="{{ key }}" {{ 'checked' if key in post.platforms }}>{{ label }}</label>
+    {% endfor %}
+  </div>
+
+  <textarea name="text" aria-label="内容" {{ 'autofocus' if not post.id }}>{{ post.text }}</textarea>
+
+  {% if post.media %}<div class="thumbs">
+    {% for m in post.media %}
+    <label class="thumb" title="点击移除">
+      <input type="checkbox" name="keep_media" value="{{ m }}" checked>
+      {% if is_video(m) %}<video src="/media/{{ m }}" muted></video>{% else %}<img src="/media/{{ m }}" alt="">{% endif %}
+      <span class="x">✕</span>
+    </label>
+    {% endfor %}
+  </div>{% endif %}
+
+  <div class="foot">
+    <label class="btn quiet file">
+      <input type="file" name="files" multiple accept="image/*,video/*" id="files">
+      <span id="files-label">添加图片或视频</span>
+    </label>
+    <span class="spacer"></span>
+    <input type="datetime-local" name="scheduled_at" id="when" value="{{ local_input(post.scheduled_at) }}" aria-label="发布时间">
+    <button name="action" value="draft">存草稿</button>
+    <button class="primary" name="action" value="publish" id="publish">立即发布</button>
+  </div>
+</form>
+{% endif %}
+
+{% if results %}
+<div class="results">
+  {% for r in results %}
+  <div class="{{ 'ok' if r.ok else 'bad' }}">{{ PLATFORMS[r.platform] }} · {{ r.created_at|localtime }} · {{ ('✓ ' ~ r.remote_id) if r.ok else r.error }}</div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if post.id and post.status != 'posting' %}
+<form method="post" action="/posts/{{ post.id }}/delete" style="margin-top:32px"
+      onsubmit="return confirm('删除这条记录？已发到平台上的帖子不会被删除。')">
+  <button class="quiet danger">删除</button>
+</form>
+{% endif %}
+
+{% if not locked %}
+<script>
+  const when = document.getElementById('when'), pub = document.getElementById('publish');
+  const files = document.getElementById('files'), fl = document.getElementById('files-label');
+  const sync = () => pub.textContent = when.value ? '定时发布' : '立即发布';
+  when.addEventListener('input', sync); sync();
+  pub.addEventListener('click', e => { if (!when.value && !confirm('现在就发出去？')) e.preventDefault(); });
+  files.addEventListener('change', () => fl.textContent = files.files.length ? files.files.length + ' 个文件' : '添加图片或视频');
+</script>
+{% endif %}
+{% endblock %}

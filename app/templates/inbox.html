@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}收件箱{% endblock %}
+{% macro who(v) %}{{ v.customer_name or ('客户 ' ~ v.psid[-4:]) }}{% endmacro %}
+{% macro state(v) -%}
+  {%- if v.needs_human %}<span class="status s-human">待人工</span>
+  {%- elif is_paused(v) %}<span class="status s-paused">AI 暂停</span>{% endif -%}
+{%- endmacro %}
+
+{% block body %}
+<div class="split {{ 'open' if conv }}">
+  <section class="convs">
+    <h1>收件箱</h1>
+    {% for v in convs %}
+    <a class="conv {{ 'on' if conv and v.id == conv.id }} {{ 'unread' if v.unread }}" href="/inbox/{{ v.id }}">
+      <div class="row1"><span class="who">{{ who(v) }}</span><span class="when">{{ v.last_message_at|short }}</span></div>
+      <div class="row1"><span class="last" style="flex:1">{{ v.client_name }} · {{ v.last_text }}</span>{{ state(v) }}</div>
+    </a>
+    {% else %}
+    <div class="empty">没有消息</div>
+    {% endfor %}
+  </section>
+
+  {% if conv %}
+  <section class="thread">
+    <div class="head">
+      <a class="quiet btn" href="/inbox" aria-label="返回">←</a>
+      <h1>{{ who(conv) }} <span class="muted" style="margin-left:6px;font-weight:400">{{ client.name }}</span></h1>
+      {{ state(conv) }}
+      {% if conv.needs_human or is_paused(conv) %}
+      <form class="inline" method="post" action="/inbox/{{ conv.id }}/resume"><button>恢复 AI</button></form>
+      {% elif client.auto_reply %}
+      <form class="inline" method="post" action="/inbox/{{ conv.id }}/pause"><button class="quiet">暂停 AI</button></form>
+      {% endif %}
+    </div>
+    <div style="padding:12px 24px 0">{% include "_toast.html" %}</div>
+    <div class="msgs" id="msgs">
+      {% for m in msgs %}
+      <div class="msg {{ m.sender }}">{{ m.text }}<time>{{ 'AI · ' if m.sender == 'ai' }}{{ m.created_at|short }}</time></div>
+      {% endfor %}
+    </div>
+    <form class="reply" method="post" action="/inbox/{{ conv.id }}/reply">
+      <textarea name="text" required aria-label="回复" placeholder="回复"></textarea>
+      <button class="primary">发送</button>
+    </form>
+  </section>
+  <script>const m = document.getElementById('msgs'); m.scrollTop = m.scrollHeight;</script>
+  {% else %}
+  <section class="thread">{% include "_toast.html" %}</section>
+  {% endif %}
+</div>
+{% endblock %}
