@@ -38,6 +38,8 @@ TIKTOK_CLIENT_KEY = _env("TIKTOK_CLIENT_KEY")
 TIKTOK_CLIENT_SECRET = _env("TIKTOK_CLIENT_SECRET")
 # 想用的公开范围；如果账号不允许（例如应用未过审核），会自动退回 SELF_ONLY
 TIKTOK_PRIVACY = _env("TIKTOK_PRIVACY", "PUBLIC_TO_EVERYONE")
+# 授权时要的权限。video.upload 用于“送到草稿箱”，需要在 TikTok 开发者后台的 Content Posting API 里打开
+TIKTOK_SCOPES = _env("TIKTOK_SCOPES", "user.info.basic,video.publish,video.upload")
 
 # AI 文案（任何 OpenAI 兼容接口）
 AI_BASE_URL = _env("AI_BASE_URL").rstrip("/")

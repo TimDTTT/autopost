@@ -182,10 +182,21 @@ def test_full_flow(tc):
     p = db.get_post(p["id"])
     assert p["status"] == "done", db.results_for(p["id"])
     assert sum(1 for c in calls if "facebook.com" in str(c.url)) == fb_before
+    # 应用未过审核（仅自己可见）+ 发布方式“自动” -> 送到草稿箱
     init = [c for c in calls if str(c.url).endswith("/content/init/")][-1]
     body = json.loads(init.content)
-    assert body["post_info"]["privacy_level"] == "SELF_ONLY"
+    assert body["post_mode"] == "MEDIA_UPLOAD" and "privacy_level" not in body["post_info"]
     assert body["source_info"]["photo_images"][0].startswith("https://post.example.com/media/")
+    assert "草稿箱" in db.results_for(p["id"])[-1]["remote_id"]
+
+    # 发布方式改成“直接发布” -> Direct Post，只能 SELF_ONLY
+    db.save_client({"tt_mode": "direct"}, cid)
+    tc.post("/posts", data={"client_id": cid, "text": "直接发", "platforms": ["tiktok"], "action": "now"},
+            files=[("files", ("c.jpg", b"\xff\xd8img3", "image/jpeg"))])
+    publisher.run_due()
+    body = json.loads([c for c in calls if str(c.url).endswith("/content/init/")][-1].content)
+    assert body["post_mode"] == "DIRECT_POST" and body["post_info"]["privacy_level"] == "SELF_ONLY"
+    db.save_client({"tt_mode": "auto"}, cid)
 
     # 视频 -> 两个平台
     tc.post("/posts", data={"client_id": cid, "text": "视频", "platforms": ["facebook", "tiktok"],
@@ -598,4 +609,63 @@ def test_connection_status(tc):
     assert db.get_client(cid)["tt_status"] == ""
     connections.check_all()
     assert db.get_client(cid)["fb_status"] == "ok"
+    tc.post(f"/clients/{cid}/delete")
+
+
+# ---------------- 自动运营 ----------------
+@pytest.mark.skipif(not media.available(), reason="没有 ffmpeg")
+def test_autopilot(tc, tmp_path):
+    from datetime import datetime, timezone
+    from app import autopilot
+    files = _make_media(tmp_path)
+    tc.post("/clients", data={"name": "自动店"})
+    cid = [c for c in db.list_clients() if c["name"] == "自动店"][0]["id"]
+
+    # 时间格式不对 -> 不保存
+    r = tc.post(f"/clients/{cid}", data={"name": "自动店", "autopilot": "1", "auto_times": "25:00"})
+    assert "时间格式不对" in r.text and not db.get_client(cid)["autopilot"]
+
+    # 开了自动运营但没连接账号 / 素材不够 -> 不安排，并说明原因
+    tc.post(f"/clients/{cid}", data={"name": "自动店", "autopilot": "1", "auto_times": "11:45, 19:30"})
+    assert db.get_client(cid)["auto_note"] == "没有正常连接的账号"
+    tc.post(f"/clients/{cid}", data={"name": "自动店", "fb_page_id": "123", "fb_page_token": "tok",
+                                     "autopilot": "1", "auto_times": "11:45, 19:30"})
+    assert db.get_client(cid)["auto_note"].startswith("素材不够")
+    assert "素材不够" in tc.get("/clients").text
+
+    tc.post("/assets/upload", data={"client_id": cid}, files=[
+        ("files", ("tall.jpg", files["tall.jpg"], "image/jpeg")),
+        ("files", ("wide.png", files["wide.png"], "image/png")),
+        ("files", ("clip.mp4", files["clip.mp4"], "video/mp4"))])
+
+    # 万象时间 10:00 -> 未来 36 小时：今天 11:45、19:30，明天 11:45、19:30
+    now = datetime(2026, 3, 1, 3, 0, tzinfo=timezone.utc)
+    client = db.get_client(cid)
+    assert autopilot.upcoming_slots(client, now) == [
+        "2026-03-01T04:45:00Z", "2026-03-01T12:30:00Z", "2026-03-02T04:45:00Z", "2026-03-02T12:30:00Z"]
+    assert autopilot.plan(client, now) == 4
+    posts = [p for p in db.list_posts(client_id=cid) if p["source"] == "auto"]
+    assert len(posts) == 4 and all(p["status"] == "scheduled" and p["media"] for p in posts)
+    assert all(p["platforms"] == ["facebook_reel"] for p in posts)  # 只连了 Facebook
+    assert len({p["topic"] for p in posts}) == 4  # 内容方向轮换
+    assert db.get_client(cid)["auto_note"] == ""
+    assert "自动" in tc.get(f"/?client_id={cid}").text
+
+    # 再跑一次不重复；删掉一条也不会补回来
+    assert autopilot.plan(db.get_client(cid), now) == 0
+    tc.post(f"/posts/{posts[0]['id']}/delete")
+    assert autopilot.plan(db.get_client(cid), now) == 0
+
+    # 自己写的内容方向会被用上；时间到了就发 FB Reels
+    db.save_client({"auto_topics": "只讲 SUV"}, cid)
+    later = datetime(2026, 3, 2, 13, 0, tzinfo=timezone.utc)
+    assert autopilot.plan(db.get_client(cid), later) == 2
+    assert {p["topic"] for p in db.list_posts(client_id=cid) if p["source"] == "auto"} >= {"只讲 SUV"}
+    publisher.run_due()
+    auto = [p for p in db.list_posts(client_id=cid) if p["source"] == "auto" and p["scheduled_at"] < db.now_utc()]
+    assert auto and all(p["status"] == "done" for p in auto), [db.results_for(p["id"]) for p in auto]
+
+    # 关掉 -> 不再安排
+    tc.post(f"/clients/{cid}", data={"name": "自动店", "fb_page_id": "123", "auto_times": "11:45, 19:30"})
+    assert autopilot.plan(db.get_client(cid), datetime(2026, 3, 5, 3, 0, tzinfo=timezone.utc)) == 0
     tc.post(f"/clients/{cid}/delete")

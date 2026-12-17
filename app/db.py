@@ -92,6 +92,13 @@ CREATE TABLE IF NOT EXISTS assets (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_assets_client ON assets(client_id, id);
+CREATE TABLE IF NOT EXISTS auto_slots (
+    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    slot TEXT NOT NULL,            -- 计划发布时间（UTC）；记下来的时段不会再安排第二次
+    post_id INTEGER,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, slot)
+);
 CREATE TABLE IF NOT EXISTS oauth_states (
     state TEXT PRIMARY KEY,
     client_id INTEGER NOT NULL,
@@ -105,6 +112,7 @@ CLIENT_FIELDS = [
     "auto_reply", "reply_instructions", "away_message",
     "comment_reply", "comment_public", "comment_dm",
     "fb_status", "fb_error", "fb_page_name", "fb_checked_at", "tt_status", "tt_error", "tt_checked_at",
+    "tt_mode", "autopilot", "auto_times", "auto_topics", "auto_note",
 ]
 
 # 旧数据库升级时补上的字段
@@ -122,6 +130,16 @@ CLIENT_MIGRATIONS = {
     "tt_status": "TEXT DEFAULT ''",      # ''=未连接 / ok / limited（仅自己可见）/ error
     "tt_error": "TEXT DEFAULT ''",
     "tt_checked_at": "TEXT DEFAULT ''",
+    "tt_mode": "TEXT DEFAULT 'auto'",    # auto / direct / inbox
+    "autopilot": "INTEGER DEFAULT 0",    # 自动运营
+    "auto_times": "TEXT DEFAULT '11:45, 19:30'",
+    "auto_topics": "TEXT DEFAULT ''",
+    "auto_note": "TEXT DEFAULT ''",      # 自动运营为什么没在工作
+}
+
+POST_MIGRATIONS = {
+    "source": "TEXT DEFAULT ''",          # auto = 自动运营生成的
+    "topic": "TEXT DEFAULT ''",
 }
 
 
@@ -151,6 +169,10 @@ def init():
         for col, ddl in CLIENT_MIGRATIONS.items():
             if col not in have:
                 c.execute(f"ALTER TABLE clients ADD COLUMN {col} {ddl}")
+        have = {r["name"] for r in c.execute("PRAGMA table_info(posts)")}
+        for col, ddl in POST_MIGRATIONS.items():
+            if col not in have:
+                c.execute(f"ALTER TABLE posts ADD COLUMN {col} {ddl}")
         # 上次运行时如果有帖子正在发布中被中断，标记为失败让人工检查，避免重复发布
         c.execute("UPDATE posts SET status='failed' WHERE status='posting'")
         # 剪辑到一半被重启：标记失败，记下原因
@@ -202,12 +224,13 @@ def _post_row(r) -> dict:
 
 
 def create_post(client_id: int, text: str, media: list[str], platforms: list[str],
-                scheduled_at: str | None, status: str) -> int:
+                scheduled_at: str | None, status: str, source: str = "", topic: str = "") -> int:
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO posts (client_id, text, media, platforms, scheduled_at, status, created_at)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (client_id, text, json.dumps(media), json.dumps(platforms), scheduled_at, status, now_utc()),
+            "INSERT INTO posts (client_id, text, media, platforms, scheduled_at, status, created_at, source, topic)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (client_id, text, json.dumps(media), json.dumps(platforms), scheduled_at, status, now_utc(),
+             source, topic),
         )
         return cur.lastrowid
 
@@ -472,3 +495,27 @@ def delete_asset(asset_id: int):
         r = c.execute("SELECT file FROM assets WHERE id=?", (asset_id,)).fetchone()
         c.execute("DELETE FROM assets WHERE id=?", (asset_id,))
         return r["file"] if r else None
+
+
+# ---------- 自动运营 ----------
+def claim_slot(client_id: int, slot: str) -> bool:
+    """原子地占下一个发布时段；已经安排过（哪怕帖子后来被删了）返回 False。"""
+    with connect() as c:
+        cur = c.execute("INSERT OR IGNORE INTO auto_slots (client_id, slot, created_at) VALUES (?,?,?)",
+                        (client_id, slot, now_utc()))
+        return cur.rowcount == 1
+
+
+def set_slot_post(client_id: int, slot: str, post_id: int):
+    with connect() as c:
+        c.execute("UPDATE auto_slots SET post_id=? WHERE client_id=? AND slot=?", (post_id, client_id, slot))
+
+
+def count_slots(client_id: int) -> int:
+    with connect() as c:
+        return c.execute("SELECT COUNT(*) FROM auto_slots WHERE client_id=?", (client_id,)).fetchone()[0]
+
+
+def count_assets(client_id: int) -> int:
+    with connect() as c:
+        return c.execute("SELECT COUNT(*) FROM assets WHERE client_id=?", (client_id,)).fetchone()[0]

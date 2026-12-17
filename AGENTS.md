@@ -16,6 +16,7 @@ FastAPI + Jinja + SQLite，一个进程，没有前端构建步骤。
 | `app/comments.py` | 评论 → 公开回复 + 私信（Private Reply），私信记进收件箱 |
 | `app/studio.py` | 素材库 + 自动剪辑流程：挑素材 → AI 写字 → 后台剪辑 → 草稿（失败记在 results，platform = `render`） |
 | `app/media.py` | ffmpeg 剪竖屏视频、Pillow 画字幕；只处理文件，不碰数据库 |
+| `app/autopilot.py` | 自动运营：每小时给开了的店补齐未来 36 小时的发布时段（`auto_slots`），调 `studio.create_video(schedule_at=…)` |
 | `app/connections.py` | 检查各店 Facebook / TikTok 连接状态（保存时、手动、每 6 小时、发布结果），存在 `fb_status` / `tt_status` |
 | `app/facebook.py` `app/tiktok.py` `app/ai.py` | 外部接口，只做 HTTP，不碰数据库 |
 | `app/db.py` | 唯一碰 SQLite 的地方；新字段写进 `CLIENT_MIGRATIONS` |
@@ -29,6 +30,8 @@ FastAPI + Jinja + SQLite，一个进程，没有前端构建步骤。
 - `/webhooks/*` 和 `/static/*` 不需要登录，其余都要；webhook 必须校验 `X-Hub-Signature-256`。
 - 数据库里时间一律 UTC `YYYY-MM-DDTHH:MM:SSZ`；只在页面上按 `TIMEZONE` 显示。
 - AI 只能用店铺资料里的事实；回复必须是 `{"reply": ..., "handoff": ...}`；评论回复是 `{"reply", "dm", "handoff"}`，格式不对就不发。
+- **自动运营不重复、不复活**：`db.claim_slot` 原子占时段；占过的时段帖子被删也不再安排。
+- TikTok 发布方式 `publisher.tiktok_mode`：auto = 仅自己可见时送草稿箱（inbox），否则直接发。
 - 字幕必须能排 ລາວ/ไทย：按文字切换字体（`media._runs`），断行不拆开元音和声调符号。
 
 ## 界面原则

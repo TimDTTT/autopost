@@ -11,7 +11,7 @@ import threading
 import urllib.parse
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -21,7 +21,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, comments, config, connections, db, facebook, media, messenger, publisher, studio, tiktok
+from . import ai, autopilot, comments, config, connections, db, facebook, media, messenger, publisher, studio, tiktok
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("autopost")
@@ -58,6 +58,8 @@ async def lifespan(_app):
                       max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc))
         sched.add_job(connections.check_all, "interval", hours=6, max_instances=1, coalesce=True,
                       next_run_time=datetime.now(timezone.utc))
+        sched.add_job(autopilot.run, "interval", hours=1, max_instances=1, coalesce=True,
+                      next_run_time=datetime.now(timezone.utc) + timedelta(minutes=2))
         sched.start()
         log.info("scheduler started, every %ss", config.POLL_SECONDS)
     yield
@@ -128,6 +130,7 @@ templates.env.globals.update(
     ai_enabled=ai.enabled, needs_human_count=db.count_needs_human, is_paused=messenger.is_paused,
     messenger_ready=messenger_ready, tiktok_ready=tiktok_ready, COMMENT_LABEL=comments.STATUS_LABEL,
     RESULT_LABEL=RESULT_LABEL, thumb_name=studio.thumb_name, CONN_LABEL=connections.LABEL, CONN_CSS=connections.CSS,
+    DEFAULT_TOPICS=autopilot.DEFAULT_TOPICS, tiktok_mode=publisher.tiktok_mode,
 )
 
 
@@ -427,30 +430,40 @@ def update_client(client_id: int, name: str = Form(...), description: str = Form
                   languages: str = Form(""), tone: str = Form(""), fb_page_id: str = Form(""),
                   fb_page_token: str = Form(""), auto_reply: str = Form(""),
                   reply_instructions: str = Form(""), away_message: str = Form(""),
-                  comment_reply: str = Form(""), comment_public: str = Form(""), comment_dm: str = Form("")):
+                  comment_reply: str = Form(""), comment_public: str = Form(""), comment_dm: str = Form(""),
+                  autopilot_on: str = Form("", alias="autopilot"), auto_times: str = Form("11:45, 19:30"),
+                  auto_topics: str = Form(""), tt_mode: str = Form("auto")):
     data = {"name": name.strip(), "description": description, "languages": languages, "tone": tone,
             "fb_page_id": fb_page_id.strip(), "auto_reply": 1 if auto_reply else 0,
             "reply_instructions": reply_instructions, "away_message": away_message,
             "comment_reply": 1 if comment_reply else 0, "comment_public": comment_public,
-            "comment_dm": comment_dm}
+            "comment_dm": comment_dm, "autopilot": 1 if autopilot_on else 0, "auto_times": auto_times.strip(),
+            "auto_topics": auto_topics.strip(), "tt_mode": tt_mode if tt_mode in ("auto", "direct", "inbox") else "auto"}
+    try:
+        autopilot.parse_times(auto_times)
+    except ValueError as e:
+        return redirect(f"/clients/{client_id}", err=str(e))
     if fb_page_token.strip():  # 留空 = 不修改
         data["fb_page_token"] = fb_page_token.strip()
     db.save_client(data, client_id)
 
-    # 保存即检查：有主页就测试连接，开了自动回复就订阅消息（开了评论回复再订阅 feed）
+    # 保存即检查：有主页就测试连接，开了自动回复就订阅消息（开了评论回复再订阅 feed），再安排自动运营
     c = db.get_client(client_id)
-    if connections.check_facebook(c) != "ok":
-        c = db.get_client(client_id)
-        if not c["fb_status"]:
-            return redirect(f"/clients/{client_id}", msg="已保存")
-        return redirect(f"/clients/{client_id}", err=f"已保存，但 Facebook 连接失败：{c['fb_error']}")
+    fb = connections.check_facebook(c)
     c = db.get_client(client_id)
-    try:
-        if (c["auto_reply"] or c["comment_reply"]) and messenger_ready():
+    err = ""
+    if fb == "error":
+        err = f"Facebook 连接失败：{c['fb_error']}"
+    elif fb == "ok" and (c["auto_reply"] or c["comment_reply"]) and messenger_ready():
+        try:
             facebook.subscribe_page(c["fb_page_id"], c["fb_page_token"], comments=bool(c["comment_reply"]))
-    except Exception as e:  # noqa: BLE001
-        return redirect(f"/clients/{client_id}", err=f"已保存，但订阅消息失败：{e}")
-    return redirect(f"/clients/{client_id}", msg=f"已保存 · {c['fb_page_name']}")
+        except Exception as e:  # noqa: BLE001
+            err = f"订阅消息失败：{e}"
+    planned = autopilot.plan(db.get_client(client_id))
+    if err:
+        return redirect(f"/clients/{client_id}", err=f"已保存，但{err}")
+    msg = "已保存" + (f" · {c['fb_page_name']}" if fb == "ok" else "") + (f" · 新安排 {planned} 条" if planned else "")
+    return redirect(f"/clients/{client_id}", msg=msg)
 
 
 @app.post("/clients/{client_id}/check")

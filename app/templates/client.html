@@ -52,6 +52,17 @@
   <input type="hidden" name="comment_dm" value="{{ client.comment_dm or '' }}">
   {% endif %}
 
+  <h2 class="conn">自动运营 {% if client.autopilot %}<span class="status {{ 's-partial' if client.auto_note else 's-live' }}">{{ client.auto_note or '运行中' }}</span>{% endif %}</h2>
+  <div class="field"><label class="chip"><input type="checkbox" name="autopilot" value="1" {{ 'checked' if client.autopilot }}>自动运营</label></div>
+  <label class="field"><span>每天发布时间</span><input type="text" name="auto_times" value="{{ client.auto_times or '11:45, 19:30' }}"></label>
+  <label class="field"><span>内容方向</span><textarea name="auto_topics" rows="5">{{ client.auto_topics or DEFAULT_TOPICS|join('\n') }}</textarea></label>
+  <label class="field"><span>TikTok 发布方式</span>
+    <select name="tt_mode">
+      {% for k, v in [('auto', '自动'), ('direct', '直接发布'), ('inbox', '草稿箱')] %}
+      <option value="{{ k }}" {{ 'selected' if (client.tt_mode or 'auto') == k }}>{{ v }}{{ ' · 现在：' ~ ('草稿箱' if tiktok_mode(client) == 'inbox' else '直接发布') if k == 'auto' }}</option>
+      {% endfor %}
+    </select></label>
+
   <div class="bar" style="margin-top:20px"><button class="primary">保存</button></div>
 </form>
 

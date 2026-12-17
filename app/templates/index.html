@@ -21,7 +21,7 @@
     <div class="body">
       <div class="title">{{ (p.text.strip().split('\n')[0] if p.text.strip()) or '—' }}</div>
       <div class="meta">
-        {{ p.client_name }}
+        {{ p.client_name }}{{ ' · 自动' if p.source == 'auto' }}
         {%- for pl in p.platforms %} · {{ PLATFORMS.get(pl, pl) }}{% endfor %}
         {%- if p.media %} · {{ p.media|length }} {{ '个视频' if is_video(p.media[0]) else '张图' }}{% endif %}
         {%- if p.scheduled_at %} · {{ p.scheduled_at|localtime }}{% endif %}

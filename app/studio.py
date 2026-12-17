@@ -56,20 +56,23 @@ def start(post_id: int, job):
     threading.Thread(target=job, daemon=True, name=f"render-{post_id}").start()
 
 
-def create_video(client_id: int, asset_ids: list[int] | None = None, topic: str = "") -> int:
-    """建一条“剪辑中”的帖子并在后台剪辑，返回帖子 ID。asset_ids 为空就自动挑。"""
+def create_video(client_id: int, asset_ids: list[int] | None = None, topic: str = "",
+                 schedule_at: str | None = None, source: str = "", platforms: list[str] | None = None) -> int:
+    """建一条“剪辑中”的帖子并在后台剪辑，返回帖子 ID。asset_ids 为空就自动挑。
+    schedule_at（UTC）：剪好后直接排期到这个时间；否则存成草稿。"""
     if not media.available():
         raise ValueError("服务器没装 ffmpeg")
     assets = db.get_assets(asset_ids) if asset_ids else db.pick_assets(client_id, PICK)
     assets = [a for a in assets if a["client_id"] == client_id]
     if not assets:
         raise ValueError("素材库是空的，先上传照片或视频")
-    post_id = db.create_post(client_id, "", [], VIDEO_PLATFORMS, None, "rendering")
-    start(post_id, lambda: render(post_id, client_id, assets, topic))
+    post_id = db.create_post(client_id, "", [], platforms or VIDEO_PLATFORMS, schedule_at, "rendering",
+                             source=source, topic=topic)
+    start(post_id, lambda: render(post_id, client_id, assets, topic, schedule_at))
     return post_id
 
 
-def render(post_id: int, client_id: int, assets: list[dict], topic: str = ""):
+def render(post_id: int, client_id: int, assets: list[dict], topic: str = "", schedule_at: str | None = None):
     client = db.get_client(client_id)
     hook, caption = "", ""
     if ai.enabled():
@@ -95,4 +98,7 @@ def render(post_id: int, client_id: int, assets: list[dict], topic: str = ""):
         (config.MEDIA_DIR / name).unlink(missing_ok=True)
         return
     db.mark_assets_used([a["id"] for a in assets])
-    db.update_post(post_id, text=caption, media=[name], status="draft")
+    if schedule_at:
+        db.update_post(post_id, text=caption, media=[name], status="scheduled", scheduled_at=schedule_at)
+    else:
+        db.update_post(post_id, text=caption, media=[name], status="draft")

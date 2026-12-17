@@ -6,6 +6,7 @@
 - **收件箱**：客户消息由 AI 用客户的语言回复；店主亲自回复后 AI 让开；答不了的转“待人工”
 - **评论**：帖子下的评论自动公开回复，问价格的自动私信；客户回私信后由收件箱的 AI 接着聊
 - **素材 + 自动剪辑**：每家店一个素材库，一键剪成带字幕和音乐的竖屏短视频，发 FB Reels 和 TikTok
+- **自动运营**：每天按设定的时间自动剪视频、写文案、排期发布，内容方向轮换
 - **店铺**：每家店一个主页、一个 TikTok 账号、一份资料（AI 只用这份资料）
 - 数据都在 `data/`（SQLite + 上传的图片视频），后台有密码
 
@@ -100,12 +101,16 @@ sleep 5 && curl -fsS -o /dev/null http://127.0.0.1:3900/static/style.css && echo
 1. 打开 https://developers.tiktok.com → Manage apps → 创建应用。
 2. 添加产品 **Login Kit** 和 **Content Posting API**（打开 Direct Post）。
 3. 在 Login Kit 里把 Redirect URI 设为：`https://post.548980.online/tiktok/callback`（换成你的域名）。
-4. 权限（scopes）勾选 `user.info.basic` 和 `video.publish`。
+4. 权限（scopes）勾选 `user.info.basic`、`video.publish` 和 `video.upload`（Content Posting API 里 Direct Post 和 Upload 都打开）。
 5. 把 Client key 和 Client secret 填进 `.env` 的 `TIKTOK_CLIENT_KEY`、`TIKTOK_CLIENT_SECRET`，然后 `docker compose up -d` 重启。
 6. 后台 → 店铺 → **连接 TikTok**，用这家店的 TikTok 账号登录授权。token 会自动续期。
 
 **重要限制：**
-- **应用没通过 TikTok 审核之前，发出去的内容只能是“仅自己可见”**。系统会自动用 SELF_ONLY，帖子能发成功，但别人看不到。要公开发布，需要在开发者后台提交 Content Posting API 审核。
+- **应用没通过 TikTok 审核之前，直接发布的内容只能是“仅自己可见”**（店铺页 TikTok 显示 🟠 仅自己可见）。所以店铺设置里 **TikTok 发布方式** 默认是“自动”：
+  - 仅自己可见时 → **送到草稿箱**：视频出现在 TikTok App 的收件箱/草稿里，你在 App 里点发布，可以公开。**视频文案 TikTok 不会带过去**，在 AutoPost 的帖子页复制文案，发布时粘贴（也可以顺便加热门音乐）
+  - 审核通过后 → 直接发布，全自动
+  - 也可以固定选“直接发布”或“草稿箱”
+  - 要公开直接发布，需要在开发者后台提交 Content Posting API 审核
 - TikTok 只能发**视频或图片**，不能只发文字。
 - **图片帖**是让 TikTok 从你的服务器拉图片，所以要在 TikTok 开发者后台验证域名（URL prefix 填 `https://post.548980.online/media/`）。视频帖是直接上传，不需要验证域名。
 
@@ -173,6 +178,18 @@ TikTok 上想用热门音乐，可以在 App 里发布前自己换。
 
 ### 3. FB Reels
 帖子平台选 **FB Reels**：只能发一个竖屏视频（3 到 90 秒）。Reels 的自然流量通常比普通帖子大很多。权限和普通发帖一样，不用额外申请。
+
+---
+
+### 4. 自动运营
+店铺 → **自动运营** 打开，填 **每天发布时间**（万象时间，逗号分开，例如 `11:45, 19:30`，每天最多 6 条），点保存。
+
+- 系统每小时看一次未来 36 小时：哪个时间还没安排，就从素材库挑素材剪一条视频、AI 写文案，剪好直接排期
+- 发到已连接的平台：Facebook 连好 → FB Reels；TikTok 连好 → TikTok（按“TikTok 发布方式”）
+- **内容方向** 一行一个，按顺序轮换，AI 按这个方向写文案。默认 5 个方向，可以改成你自己的（例如“周末自驾路线推荐”）
+- 帖子列表里自动生成的帖子标着“自动”。不想要哪条，直接删掉，那个时间不会再补
+- 没在工作时，店铺页“自动运营”旁边会写原因：素材不够（至少 3 个）、没有正常连接的账号、服务器没装 ffmpeg……
+- 素材越多，视频越不重复（系统优先用用得少的素材）。建议每家店至少 20 个，并且经常补充新的
 
 ---
 

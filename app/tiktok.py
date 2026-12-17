@@ -1,6 +1,6 @@
-"""TikTok 发帖（Content Posting API，Direct Post）。
-
-注意：应用没有通过 TikTok 的 Content Posting API 审核之前，只能发成“仅自己可见”(SELF_ONLY)。
+"""TikTok 发帖（Content Posting API）。两种方式：
+- direct：直接发布（Direct Post）。应用没通过审核之前，只能发成“仅自己可见”(SELF_ONLY)
+- inbox：送到 TikTok App 的草稿箱（Upload），用户在 App 里点发布，可以公开。视频的文案 TikTok 不会带过去，要在 App 里粘贴
 """
 import time
 import urllib.parse
@@ -11,7 +11,7 @@ from . import config, http
 
 API = "https://open.tiktokapis.com/v2"
 AUTH_URL = "https://www.tiktok.com/v2/auth/authorize/"
-SCOPES = "user.info.basic,video.publish"
+SCOPES = config.TIKTOK_SCOPES
 
 MB = 1024 * 1024
 SINGLE_CHUNK_MAX = 64 * MB
@@ -137,18 +137,22 @@ def _wait_status(token: str, publish_id: str, tries: int = 12, delay: float = 5.
         status = data.get("status", status)
         if status == "FAILED":
             raise TikTokError(f"TikTok 处理失败：{data.get('fail_reason')}")
-        if status == "PUBLISH_COMPLETE":
+        if status in ("PUBLISH_COMPLETE", "SEND_TO_USER_INBOX"):
             return status
         time.sleep(delay)
     return status
 
 
-def post(token: str, text: str, images: list[str], video: Path | None, wait: bool = True) -> str:
-    """images 是公开可访问的 https 图片地址（域名需在 TikTok 后台验证过）。返回 publish_id。"""
+def post(token: str, text: str, images: list[str], video: Path | None, wait: bool = True,
+         mode: str = "direct") -> str:
+    """images 是公开可访问的 https 图片地址（域名需在 TikTok 后台验证过）。返回 publish_id。
+    mode: direct 直接发布；inbox 送到草稿箱。"""
     if not token:
         raise TikTokError("这个客户还没连接 TikTok 账号")
     if not video and not images:
         raise TikTokError("TikTok 只能发视频或图片，不能只发文字")
+    if mode == "inbox":
+        return _post_inbox(token, text, images, video, wait)
 
     info = creator_info(token)
     privacy = _pick_privacy(info.get("privacy_level_options") or [])
@@ -184,3 +188,25 @@ def post(token: str, text: str, images: list[str], video: Path | None, wait: boo
         status = _wait_status(token, publish_id)
         return f"{publish_id} ({status}, {privacy})"
     return f"{publish_id} ({privacy})"
+
+
+def _post_inbox(token: str, text: str, images: list[str], video: Path | None, wait: bool) -> str:
+    """送到草稿箱（需要 video.upload 权限）。"""
+    if video:
+        size = video.stat().st_size
+        chunk_size, total = _chunks(size)
+        data = _api(token, "/post/publish/inbox/video/init/", {
+            "source_info": {"source": "FILE_UPLOAD", "video_size": size,
+                            "chunk_size": chunk_size, "total_chunk_count": total}})
+        _upload_file(data["upload_url"], video, chunk_size, total)
+    else:
+        data = _api(token, "/post/publish/content/init/", {
+            "post_info": {"title": text.split("\n", 1)[0][:90], "description": text[:4000]},
+            "source_info": {"source": "PULL_FROM_URL", "photo_cover_index": 0, "photo_images": images[:35]},
+            "post_mode": "MEDIA_UPLOAD",
+            "media_type": "PHOTO",
+        })
+    publish_id = data.get("publish_id", "")
+    if wait and publish_id:
+        return f"{publish_id} ({_wait_status(token, publish_id)}，草稿箱)"
+    return f"{publish_id} (草稿箱)"

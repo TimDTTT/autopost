@@ -28,6 +28,14 @@ def _tiktok_token(client: dict) -> str:
     return client.get("tt_access_token", "")
 
 
+def tiktok_mode(client: dict) -> str:
+    """店铺设置 tt_mode：auto（默认：仅自己可见时送草稿箱，否则直接发）/ direct / inbox。"""
+    mode = client.get("tt_mode") or "auto"
+    if mode == "auto":
+        return "inbox" if client.get("tt_status") == "limited" else "direct"
+    return mode
+
+
 def _publish_one(platform: str, client: dict, post: dict) -> str:
     images, video = split_media(post["media"])
     if platform == "facebook":
@@ -42,7 +50,7 @@ def _publish_one(platform: str, client: dict, post: dict) -> str:
             if not config.PUBLIC_BASE_URL:
                 raise tiktok.TikTokError("TikTok 图片帖需要设置 PUBLIC_BASE_URL（并在 TikTok 后台验证域名）")
             urls = [f"{config.PUBLIC_BASE_URL}/media/{p.name}" for p in images]
-        return tiktok.post(_tiktok_token(client), post["text"], urls, video)
+        return tiktok.post(_tiktok_token(client), post["text"], urls, video, mode=tiktok_mode(client))
     raise ValueError(f"未知平台 {platform}")
 
 

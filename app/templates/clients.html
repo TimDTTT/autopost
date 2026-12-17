@@ -18,6 +18,7 @@
         <span class="status {{ CONN_CSS.get(c.tt_status or '', '') }}">TikTok {{ CONN_LABEL.get(c.tt_status or '', '') }}</span>
         {% if c.auto_reply %}<span>自动回复</span>{% endif %}
         {% if c.comment_reply %}<span>评论回复</span>{% endif %}
+        {% if c.autopilot %}<span class="status {{ 's-partial' if c.auto_note else 's-live' }}">自动运营{{ '：' ~ c.auto_note if c.auto_note }}</span>{% endif %}
       </div>
     </div>
   </a>
