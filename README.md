@@ -4,6 +4,7 @@
 
 - **帖子**：文字、多图或视频，定时发到 Facebook / TikTok；失败可重试，成功的平台不会重发
 - **收件箱**：客户消息由 AI 用客户的语言回复；店主亲自回复后 AI 让开；答不了的转“待人工”
+- **评论**：帖子下的评论自动公开回复，问价格的自动私信；客户回私信后由收件箱的 AI 接着聊
 - **店铺**：每家店一个主页、一个 TikTok 账号、一份资料（AI 只用这份资料）
 - 数据都在 `data/`（SQLite + 上传的图片视频），后台有密码
 
@@ -91,7 +92,8 @@ sudo certbot --nginx -d post.548980.online
    - 回调网址：`https://post.548980.online/webhooks/facebook`
    - 验证口令：和 `.env` 里的 `FB_VERIFY_TOKEN` 一样
    - 订阅字段勾选：`messages`、`messaging_postbacks`、`message_echoes`
-4. 重新生成主页 token（第二节第 3 步），权限要**额外加上** `pages_messaging` 和 `pages_manage_metadata`，把新 token 填进店铺设置。
+   - 要用评论自动回复：再到 **Webhooks → 主页（Page）** 订阅 `feed`
+4. 重新生成主页 token（第二节第 3 步），权限要**额外加上** `pages_messaging` 和 `pages_manage_metadata`（用评论自动回复还要加 `pages_manage_engagement`），把新 token 填进店铺设置。
 
 ### 2. 每家店
 1. 后台 → 店铺 → 打开 **AI 自动回复**，写好“回复规则”（例如“预订请让客户留日期和电话”“押金 200 万基普”），点 **保存**。保存时会自动订阅这个主页的消息。
@@ -104,9 +106,20 @@ sudo certbot --nginx -d post.548980.online
 - 没配置 AI 或 AI 出错时，发“备用回复”那句话（同一个客户 12 小时内只发一次）。
 - Meta 规定：客户最后一条消息 24 小时后，主页就不能再主动回复了。
 
-### 4. ⚠️ 重要限制：Meta 审核
+### 4. 评论自动回复
+1. 后台 → 店铺 → 打开 **AI 回复评论**（没配置 AI 时叫“自动回复评论”），点 **保存**。保存时会给这个主页订阅 `feed`。
+2. 用另一个账号在主页的帖子下留言测试，后台 **评论** 里能看到每条评论、公开回复了什么、私信了什么。
+
+工作方式：
+- **有 AI**：AI 只根据店铺“介绍”和“回复规则”回答。问价格、详情、怎么预订的，公开回一句“已私信您”，再把详情私信给他；点赞、表情、“谢谢”、广告不回；投诉只礼貌回一句，标成 **待人工**。AI 能看到评论所在的帖子（限本系统发的帖子）。
+- **没有 AI**：用店铺里填的“公开回复”和“私信”固定话术，只回复顶层评论（不回楼中楼），同一个人在同一条帖子下只回一次。
+- 同一个人在同一条帖子下**只私信一次**；Facebook 也规定每条评论只能私信一次，且要在评论后 7 天内。
+- 私信会出现在 **收件箱**，客户回复后由 Messenger 自动回复接着聊。
+- 主页自己的评论和本系统发出的回复会被忽略，不会自己回自己。
+
+### 5. ⚠️ 重要限制：Meta 审核
 应用在 **开发模式** 下，只有在应用里有角色的人（管理员、开发者、测试员）发的消息才会推送过来，所以你自己测试没问题，**真实客户的消息收不到**。
-要给真实客户用，需要把应用切到 **上线（Live）**，并通过 Meta 应用审核拿到 `pages_messaging` 的高级权限（通常还要做商家验证）。审核时要录屏演示功能，提交前先在开发模式里把流程测通。
+要给真实客户用，需要把应用切到 **上线（Live）**，并通过 Meta 应用审核拿到 `pages_messaging` 的高级权限（通常还要做商家验证）。评论自动回复同样如此，还要申请 `pages_manage_engagement` 和 `pages_read_engagement` 的高级权限。审核时要录屏演示功能，提交前先在开发模式里把流程测通。
 
 ---
 
@@ -142,6 +155,8 @@ sudo certbot --nginx -d post.548980.online
 | 上传大视频失败 | 调大 nginx 的 `client_max_body_size` 和 `.env` 的 `MAX_UPLOAD_MB` |
 | Meta 后台验证 Webhook 失败 | 域名没 https、`FB_VERIFY_TOKEN` 两边不一致，或改完 .env 没重启 |
 | 收不到客户消息 | 打开自动回复后没点保存（保存时才会订阅）；token 缺 `pages_messaging`；应用还在开发模式（只收得到应用成员的消息） |
+| 评论没有自动回复 | 店铺没打开评论回复或打开后没保存；Meta 后台主页 Webhook 没订阅 `feed`；token 缺 `pages_manage_engagement`；应用在开发模式（只收得到应用成员的评论） |
+| 评论里显示“私信失败” | token 缺 `pages_messaging`；评论超过 7 天；这条评论已经私信过 |
 | 收到消息但 AI 不回 | 店铺没打开“AI 自动回复”；对话处于“待人工/暂停”；AI 没配置且没填备用回复 |
 | 帖子状态卡在“失败”，错误写“interrupted” | 发布过程中服务被重启。看平台上是否已经发出，再决定要不要重试 |
 
@@ -159,6 +174,7 @@ ADMIN_PASSWORD=test uvicorn app.main:app --reload
 ```
 app/main.py        网页路由 + 定时任务 + Webhook
 app/messenger.py   Messenger 自动回复、人工接管、转人工
+app/comments.py    评论自动回复 + 私信
 app/publisher.py   到点发帖、记录结果、重试逻辑
 app/facebook.py    Facebook Graph API
 app/tiktok.py      TikTok 登录授权 + Content Posting API

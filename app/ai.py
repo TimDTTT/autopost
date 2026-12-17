@@ -123,3 +123,60 @@ def reply(client: dict, history: list[dict]) -> tuple[str, bool]:
     if not content:
         raise AIError("AI 返回了空内容")
     return content, False
+
+
+COMMENT_PROMPT = """你是「{name}」的 Facebook 主页小编，替店家回复帖子下面的评论。
+
+店铺资料（只能根据这些事实回答，绝对不要编造价格、库存、优惠、地址或营业时间）：
+{description}
+
+店家给你的额外规则：
+{instructions}
+
+评论所在的帖子：
+{post}
+
+你可以做两件事：
+- reply：在评论下公开回复。简短、亲切，1 到 2 句，用评论者的语言
+- dm：私信评论者。客户问价格、详情、怎么预订/购买时，把资料里有的详细信息放进私信，公开回复只说“已私信您”之类的话
+
+规则：
+- 用评论者使用的语言（中文、ລາວ、ไทย、English 等）
+- 纯表情、点赞、“谢谢”、广告、和店铺无关的评论：reply 和 dm 都留空
+- 投诉、负面评价、要找真人：reply 只写一句礼貌的话，dm 留空，handoff 设为 true
+- 资料里没有的信息不要回答，可以在私信里说工作人员会尽快联系
+- 不要用 markdown
+- 只输出 JSON：{{"reply": "公开回复或空字符串", "dm": "私信或空字符串", "handoff": true 或 false}}"""
+
+
+def comment_reply(client: dict, comment: str, post_text: str = "") -> tuple[str, str, bool]:
+    """为一条评论生成 (公开回复, 私信, 是否需要人工)。空字符串 = 不发。"""
+    if not enabled():
+        raise AIError("AI 未配置")
+    system = COMMENT_PROMPT.format(
+        name=client["name"],
+        description=client.get("description") or "（无）",
+        instructions=client.get("reply_instructions") or "（无）",
+        post=(post_text or "（未知）")[:1500],
+    )
+    with http.client(timeout=90) as c:
+        resp = c.post(f"{config.AI_BASE_URL}/chat/completions",
+                      headers={"Authorization": f"Bearer {config.AI_API_KEY}"},
+                      json={"model": config.AI_MODEL, "temperature": 0.4,
+                            "messages": [{"role": "system", "content": system},
+                                         {"role": "user", "content": comment}]})
+    if resp.status_code >= 400:
+        raise AIError(f"AI 接口出错：HTTP {resp.status_code} {resp.text[:300]}")
+    try:
+        content = resp.json()["choices"][0]["message"]["content"].strip()
+    except (KeyError, IndexError, ValueError):
+        raise AIError("AI 接口返回格式不对：" + resp.text[:300])
+    m = re.search(r"\{.*\}", content, re.S)
+    try:
+        data = json.loads(m.group(0)) if m else None
+    except json.JSONDecodeError:
+        data = None
+    if not isinstance(data, dict):
+        raise AIError("AI 返回的内容不是 JSON：" + content[:300])  # 评论是公开的，格式不对宁可不回
+    return (str(data.get("reply") or "").strip(), str(data.get("dm") or "").strip(),
+            bool(data.get("handoff")))

@@ -94,8 +94,28 @@ def typing_on(token: str, psid: str):
         pass
 
 
-def subscribe_page(page_id: str, token: str):
-    """让主页把消息事件推送到本系统的 webhook。"""
+def subscribe_page(page_id: str, token: str, comments: bool = False):
+    """让主页把消息事件（和评论 feed）推送到本系统的 webhook。"""
+    fields = "messages,messaging_postbacks,message_echoes" + (",feed" if comments else "")
     with http.client() as c:
         _check(c.post(f"{_base()}/{page_id}/subscribed_apps", data={
-            "access_token": token, "subscribed_fields": "messages,messaging_postbacks,message_echoes"}))
+            "access_token": token, "subscribed_fields": fields}))
+
+
+# ---------- 评论 ----------
+def reply_comment(token: str, comment_id: str, text: str) -> str:
+    """在评论下公开回复，返回新评论的 ID。需要 pages_manage_engagement。"""
+    with http.client(timeout=60) as c:
+        data = _check(c.post(f"{_base()}/{comment_id}/comments",
+                             data={"access_token": token, "message": text[:8000]}))
+    return str(data.get("id", ""))
+
+
+def private_reply(token: str, comment_id: str, text: str) -> tuple[str, str]:
+    """给评论者发一条私信（每条评论只能发一次，7 天内）。返回 (psid, message_id)。需要 pages_messaging。"""
+    with http.client(timeout=60) as c:
+        data = _check(c.post(f"{_base()}/me/messages", params={"access_token": token}, json={
+            "recipient": {"comment_id": comment_id},
+            "message": {"text": text[:2000]},
+        }))
+    return str(data.get("recipient_id", "")), str(data.get("message_id", ""))

@@ -55,6 +55,8 @@ a.item:hover { background: var(--hover); }
 .item .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .item .error { color: var(--red); font-size: 12px; margin-top: 2px; }
+.item .reply-line { color: var(--muted); font-size: 13px; margin-top: 4px; white-space: nowrap;
+                    overflow: hidden; text-overflow: ellipsis; }
 .empty { color: var(--faint); padding: 48px 0; text-align: center; }
 
 /* ---------- 状态 ---------- */
@@ -62,7 +64,7 @@ a.item:hover { background: var(--hover); }
 .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .s-scheduled::before { background: var(--blue); }
 .s-posting::before, .s-partial::before, .s-paused::before { background: var(--orange); }
-.s-done::before, .s-live::before { background: var(--green); }
+.s-done::before, .s-live::before, .s-replied::before { background: var(--green); }
 .s-failed::before, .s-human::before { background: var(--red); }
 
 /* ---------- 表单 ---------- */

@@ -62,6 +62,22 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+CREATE TABLE IF NOT EXISTS comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    comment_id TEXT NOT NULL UNIQUE,
+    post_id TEXT DEFAULT '',
+    from_id TEXT DEFAULT '',
+    from_name TEXT DEFAULT '',
+    text TEXT DEFAULT '',
+    reply TEXT DEFAULT '',         -- 公开回复
+    reply_id TEXT DEFAULT '',      -- 公开回复在 Facebook 上的评论 ID
+    dm TEXT DEFAULT '',            -- 私信
+    status TEXT DEFAULT 'new',     -- new / replied / skipped / human / failed
+    error TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_comments_client ON comments(client_id, id);
 CREATE TABLE IF NOT EXISTS oauth_states (
     state TEXT PRIMARY KEY,
     client_id INTEGER NOT NULL,
@@ -73,6 +89,7 @@ CLIENT_FIELDS = [
     "name", "description", "languages", "tone", "fb_page_id", "fb_page_token",
     "tt_open_id", "tt_access_token", "tt_refresh_token", "tt_expires_at", "tt_username",
     "auto_reply", "reply_instructions", "away_message",
+    "comment_reply", "comment_public", "comment_dm",
 ]
 
 # 旧数据库升级时补上的字段
@@ -80,6 +97,9 @@ CLIENT_MIGRATIONS = {
     "auto_reply": "INTEGER DEFAULT 0",
     "reply_instructions": "TEXT DEFAULT ''",
     "away_message": "TEXT DEFAULT ''",
+    "comment_reply": "INTEGER DEFAULT 0",
+    "comment_public": "TEXT DEFAULT ''",
+    "comment_dm": "TEXT DEFAULT ''",
 }
 
 
@@ -325,3 +345,60 @@ def last_message_time(conv_id: int, sender: str) -> str | None:
 def count_needs_human() -> int:
     with connect() as c:
         return c.execute("SELECT COUNT(*) FROM conversations WHERE needs_human=1").fetchone()[0]
+
+
+# ---------- 评论 ----------
+def add_comment(client_id: int, comment_id: str, post_id: str, from_id: str, from_name: str,
+                text: str) -> int | None:
+    """保存一条评论；comment_id 重复（Meta 重发）时返回 None。"""
+    with connect() as c:
+        try:
+            cur = c.execute(
+                "INSERT INTO comments (client_id, comment_id, post_id, from_id, from_name, text, created_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (client_id, comment_id, post_id, from_id, from_name, text, now_utc()))
+        except sqlite3.IntegrityError:
+            return None
+        return cur.lastrowid
+
+
+def update_comment(row_id: int, **fields):
+    sets = ", ".join(f"{k}=?" for k in fields)
+    with connect() as c:
+        c.execute(f"UPDATE comments SET {sets} WHERE id=?", [*fields.values(), row_id])
+
+
+def list_comments(client_id: int | None = None, limit: int = 200):
+    q = "SELECT m.*, c.name AS client_name FROM comments m JOIN clients c ON c.id=m.client_id"
+    args: list = []
+    if client_id:
+        q += " WHERE m.client_id=?"
+        args.append(client_id)
+    q += " ORDER BY m.id DESC LIMIT ?"
+    args.append(limit)
+    with connect() as c:
+        return [dict(r) for r in c.execute(q, args)]
+
+
+def handled_before(client_id: int, post_id: str, from_id: str, exclude_id: int, column: str) -> bool:
+    """这个人在这条帖子下是否已经收到过公开回复（reply）或私信（dm）。"""
+    assert column in ("reply", "dm")
+    with connect() as c:
+        return c.execute(
+            f"SELECT 1 FROM comments WHERE client_id=? AND post_id=? AND from_id=? AND id!=? AND {column}!=''"
+            " AND status IN ('replied', 'human') LIMIT 1",
+            (client_id, post_id, from_id, exclude_id)).fetchone() is not None
+
+
+def post_text_by_remote(remote_id: str) -> str:
+    """Facebook 帖子 ID 对应的本系统帖子文字（找不到返回空）。"""
+    with connect() as c:
+        r = c.execute("SELECT p.text FROM results r JOIN posts p ON p.id=r.post_id"
+                      " WHERE r.platform='facebook' AND r.ok=1 AND r.remote_id=? LIMIT 1",
+                      (remote_id,)).fetchone()
+        return r["text"] if r else ""
+
+
+def is_our_reply(comment_id: str) -> bool:
+    with connect() as c:
+        return c.execute("SELECT 1 FROM comments WHERE reply_id=? LIMIT 1", (comment_id,)).fetchone() is not None

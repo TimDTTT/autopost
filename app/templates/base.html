@@ -15,6 +15,7 @@
       <a href="/" class="{{ 'on' if path == '/' or path.startswith('/posts') or path == '/ai' }}">帖子</a>
       <a href="/inbox" class="{{ 'on' if path.startswith('/inbox') }}">收件箱
         {%- set nh = needs_human_count() %}{% if nh %}<span class="count" title="待人工">{{ nh }}</span>{% endif %}</a>
+      <a href="/comments" class="{{ 'on' if path.startswith('/comments') }}">评论</a>
       <a href="/clients" class="{{ 'on' if path.startswith('/clients') }}">店铺</a>
     </nav>
   </aside>

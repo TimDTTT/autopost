@@ -1,7 +1,7 @@
 """网页后台 + 定时任务 + Messenger webhook。
 
 启动：uvicorn app.main:app --host 0.0.0.0 --port 8000
-页面：/ 帖子  /posts/{id} 单条帖子  /inbox 收件箱  /clients 店铺  /ai AI 生成
+页面：/ 帖子  /posts/{id} 单条帖子  /inbox 收件箱  /comments 评论  /clients 店铺  /ai AI 生成
 """
 import json
 import logging
@@ -21,7 +21,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, config, db, facebook, messenger, publisher, tiktok
+from . import ai, comments, config, db, facebook, messenger, publisher, tiktok
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("autopost")
@@ -123,7 +123,7 @@ templates.env.filters.update(localtime=to_local, short=to_short)
 templates.env.globals.update(
     STATUS_LABEL=STATUS_LABEL, PLATFORMS=publisher.PLATFORMS, local_input=local_input, is_video=is_video,
     ai_enabled=ai.enabled, needs_human_count=db.count_needs_human, is_paused=messenger.is_paused,
-    messenger_ready=messenger_ready, tiktok_ready=tiktok_ready,
+    messenger_ready=messenger_ready, tiktok_ready=tiktok_ready, COMMENT_LABEL=comments.STATUS_LABEL,
 )
 
 
@@ -342,22 +342,25 @@ def client_page(request: Request, client_id: int):
 def update_client(client_id: int, name: str = Form(...), description: str = Form(""),
                   languages: str = Form(""), tone: str = Form(""), fb_page_id: str = Form(""),
                   fb_page_token: str = Form(""), auto_reply: str = Form(""),
-                  reply_instructions: str = Form(""), away_message: str = Form("")):
+                  reply_instructions: str = Form(""), away_message: str = Form(""),
+                  comment_reply: str = Form(""), comment_public: str = Form(""), comment_dm: str = Form("")):
     data = {"name": name.strip(), "description": description, "languages": languages, "tone": tone,
             "fb_page_id": fb_page_id.strip(), "auto_reply": 1 if auto_reply else 0,
-            "reply_instructions": reply_instructions, "away_message": away_message}
+            "reply_instructions": reply_instructions, "away_message": away_message,
+            "comment_reply": 1 if comment_reply else 0, "comment_public": comment_public,
+            "comment_dm": comment_dm}
     if fb_page_token.strip():  # 留空 = 不修改
         data["fb_page_token"] = fb_page_token.strip()
     db.save_client(data, client_id)
 
-    # 保存即检查：有主页就测试连接，开了自动回复就订阅消息
+    # 保存即检查：有主页就测试连接，开了自动回复就订阅消息（开了评论回复再订阅 feed）
     c = db.get_client(client_id)
     if not (c["fb_page_id"] and c["fb_page_token"]):
         return redirect(f"/clients/{client_id}", msg="已保存")
     try:
         page_name = facebook.check_page(c["fb_page_id"], c["fb_page_token"])
-        if c["auto_reply"] and messenger_ready():
-            facebook.subscribe_page(c["fb_page_id"], c["fb_page_token"])
+        if (c["auto_reply"] or c["comment_reply"]) and messenger_ready():
+            facebook.subscribe_page(c["fb_page_id"], c["fb_page_token"], comments=bool(c["comment_reply"]))
     except Exception as e:  # noqa: BLE001
         return redirect(f"/clients/{client_id}", err=f"已保存，但 Facebook 连接失败：{e}")
     return redirect(f"/clients/{client_id}", msg=f"已保存 · {page_name}")
@@ -426,6 +429,13 @@ async def fb_webhook(request: Request, background: BackgroundTasks):
         raise HTTPException(400, "bad json")
     background.add_task(messenger.handle_payload, payload)  # 先回 200，AI 在后台生成
     return PlainTextResponse("EVENT_RECEIVED")
+
+
+# ---------------------------------------------------------------- 评论
+@app.get("/comments", response_class=HTMLResponse)
+def comments_page(request: Request, client_id: int | None = None):
+    return render(request, "comments.html", items=db.list_comments(client_id=client_id),
+                  clients=db.list_clients(), client_id=client_id)
 
 
 # ---------------------------------------------------------------- 收件箱

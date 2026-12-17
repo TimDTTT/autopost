@@ -27,10 +27,23 @@
   <div class="field"><label class="chip"><input type="checkbox" name="auto_reply" value="1" {{ 'checked' if client.auto_reply }}>AI 自动回复</label></div>
   <label class="field"><span>回复规则</span><textarea name="reply_instructions" rows="3">{{ client.reply_instructions or '' }}</textarea></label>
   <label class="field"><span>备用回复</span><input type="text" name="away_message" value="{{ client.away_message or '' }}"></label>
+
+  <h2>评论</h2>
+  <div class="field"><label class="chip"><input type="checkbox" name="comment_reply" value="1" {{ 'checked' if client.comment_reply }}>{{ 'AI 回复评论' if ai_enabled() else '自动回复评论' }}</label></div>
+  {% if ai_enabled() %}
+  <input type="hidden" name="comment_public" value="{{ client.comment_public or '' }}">
+  <input type="hidden" name="comment_dm" value="{{ client.comment_dm or '' }}">
+  {% else %}
+  <label class="field"><span>公开回复</span><input type="text" name="comment_public" value="{{ client.comment_public or '' }}"></label>
+  <label class="field"><span>私信</span><textarea name="comment_dm" rows="3">{{ client.comment_dm or '' }}</textarea></label>
+  {% endif %}
   {% else %}
   <input type="hidden" name="auto_reply" value="{{ '1' if client.auto_reply }}">
   <input type="hidden" name="reply_instructions" value="{{ client.reply_instructions or '' }}">
   <input type="hidden" name="away_message" value="{{ client.away_message or '' }}">
+  <input type="hidden" name="comment_reply" value="{{ '1' if client.comment_reply }}">
+  <input type="hidden" name="comment_public" value="{{ client.comment_public or '' }}">
+  <input type="hidden" name="comment_dm" value="{{ client.comment_dm or '' }}">
   {% endif %}
 
   <div class="bar" style="margin-top:20px"><button class="primary">保存</button></div>

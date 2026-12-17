@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}评论{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>评论</h1>
+  {% if clients|length > 1 %}
+  <form method="get">
+    <select name="client_id" onchange="this.form.submit()" aria-label="店铺">
+      <option value="">全部店铺</option>
+      {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id == client_id }}>{{ c.name }}</option>{% endfor %}
+    </select>
+  </form>
+  {% endif %}
+</div>
+
+<div class="list">
+  {% for m in items %}
+  <a class="item" href="https://www.facebook.com/{{ m.comment_id }}" target="_blank" rel="noopener">
+    <div class="body">
+      <div class="title">{{ m.text or '—' }}</div>
+      <div class="meta">{{ m.client_name }} · {{ m.from_name or '访客' }} · {{ m.created_at|short }}</div>
+      {% if m.reply %}<div class="reply-line">↳ {{ m.reply }}</div>{% endif %}
+      {% if m.dm %}<div class="reply-line">✉ {{ m.dm }}</div>{% endif %}
+      {% if m.error %}<div class="error">{{ m.error }}</div>{% endif %}
+    </div>
+    <span class="status s-{{ m.status }}">{{ COMMENT_LABEL.get(m.status, m.status) }}</span>
+  </a>
+  {% else %}
+  <div class="empty">没有评论</div>
+  {% endfor %}
+</div>
+{% endblock %}

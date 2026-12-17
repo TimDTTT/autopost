@@ -10,7 +10,7 @@ import logging
 import threading
 from datetime import datetime, timedelta, timezone
 
-from . import ai, config, db, facebook
+from . import ai, comments, config, db, facebook
 
 log = logging.getLogger("autopost.messenger")
 
@@ -71,7 +71,7 @@ def _event_text(event: dict) -> str:
 
 
 def handle_payload(payload: dict):
-    """处理一次 webhook 推送（可能包含多条事件）。"""
+    """处理一次 webhook 推送（可能包含多条消息事件和评论事件）。"""
     if payload.get("object") != "page":
         return
     for entry in payload.get("entry", []):
@@ -81,6 +81,13 @@ def handle_payload(payload: dict):
                 handle_event(page_id, event)
             except Exception:  # noqa: BLE001
                 log.exception("处理 Messenger 事件失败")
+        for change in entry.get("changes", []):
+            if change.get("field") != "feed":
+                continue
+            try:
+                comments.handle_change(page_id, change.get("value") or {})
+            except Exception:  # noqa: BLE001
+                log.exception("处理评论事件失败")
 
 
 def handle_event(page_id: str, event: dict):

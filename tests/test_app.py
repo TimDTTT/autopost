@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import hashlib  # noqa: E402
 import hmac  # noqa: E402
+import urllib.parse  # noqa: E402
 
 from app import ai, db, http, publisher, tiktok  # noqa: E402
 from app import main as main_mod  # noqa: E402
@@ -33,6 +34,7 @@ AUTH = ("admin", "test-pass")
 calls: list[httpx.Request] = []
 fail_fb = {"on": False}
 sent_msgs: list[dict] = []
+comment_replies: list[tuple[str, str]] = []
 
 
 def handler(req: httpx.Request) -> httpx.Response:
@@ -55,8 +57,12 @@ def handler(req: httpx.Request) -> httpx.Response:
         if "/me/messages" in url:
             body = json.loads(req.content)
             sent_msgs.append(body)
-            return httpx.Response(200, json={"recipient_id": body["recipient"]["id"],
-                                             "message_id": f"m_out_{len(sent_msgs)}"})
+            rid = body["recipient"].get("id") or "psid_" + body["recipient"]["comment_id"]
+            return httpx.Response(200, json={"recipient_id": rid, "message_id": f"m_out_{len(sent_msgs)}"})
+        if url.endswith("/comments") and req.method == "POST":
+            body = req.read().decode()
+            comment_replies.append((url, urllib.parse.parse_qs(body)["message"][0]))
+            return httpx.Response(200, json={"id": f"reply_{len(comment_replies)}"})
         if url.endswith("/subscribed_apps"):
             return httpx.Response(200, json={"success": True})
     if "open.tiktokapis.com" in url:
@@ -75,6 +81,16 @@ def handler(req: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"data": {"status": "PUBLISH_COMPLETE"}, "error": {"code": "ok"}})
     if "upload.tiktok.example" in url:
         return httpx.Response(201)
+    if "ai.example.com" in url and "帖子下面的评论" in req.content.decode():
+        msgs = json.loads(req.content)["messages"]
+        comment = msgs[-1]["content"]
+        if "多少钱" in comment:
+            out = {"reply": "已私信您～", "dm": "SUV 的价格请看资料", "handoff": False}
+        elif "太差" in comment:
+            out = {"reply": "抱歉，我们会尽快联系您", "dm": "", "handoff": True}
+        else:
+            out = {"reply": "", "dm": "", "handoff": False}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(out, ensure_ascii=False)}}]})
     if "ai.example.com" in url and "Messenger" in req.content.decode():
         last = json.loads(req.content)["messages"][-1]["content"]
         handoff = "预订" in last
@@ -188,7 +204,7 @@ def test_full_flow(tc):
     # 页面都能打开
     done_id = [x for x in db.list_posts() if x["status"] == "done"][0]["id"]
     for path in ["/", "/posts/new", f"/posts/{future['id']}", f"/posts/{future['id']}/edit", f"/posts/{done_id}",
-                 "/clients", f"/clients/{cid}", "/ai", "/inbox", "/static/style.css"]:
+                 "/clients", f"/clients/{cid}", "/ai", "/inbox", "/comments", "/static/style.css"]:
         assert tc.get(path).status_code == 200, path
 
 
@@ -303,3 +319,103 @@ def test_away_message_when_ai_off(tc, monkeypatch):
         assert sent_msgs[-1]["message"]["text"] == "收到，稍后回复" and len(sent_msgs) == n + 1
         _send_event(anon, _msg("u2", "ມີລົດບໍ່", "a2"))
         assert len(sent_msgs) == n + 1  # 12 小时内只发一次
+
+
+# ---------------- 评论自动回复 ----------------
+def _send_change(c, value: dict):
+    body = json.dumps({"object": "page", "entry": [{"id": "123", "changes": [
+        {"field": "feed", "value": value}]}]}).encode()
+    return c.post("/webhooks/facebook", content=body,
+                  headers={"X-Hub-Signature-256": _sign(body), "Content-Type": "application/json"})
+
+
+def _comment(cid_, text, from_id="u9", post_id="123_feed", parent=None, name="小王"):
+    v = {"item": "comment", "verb": "add", "comment_id": cid_, "post_id": post_id,
+         "parent_id": parent or post_id, "message": text, "from": {"id": from_id, "name": name}}
+    return v
+
+
+def _row(comment_id):
+    return [m for m in db.list_comments() if m["comment_id"] == comment_id][0]
+
+
+def test_comments(tc, monkeypatch):
+    cid = db.list_clients()[0]["id"]
+    # 本系统发过的帖子，AI 能看到帖子内容
+    pid = db.create_post(cid, "八万里 SUV 周末特价", [], ["facebook"], db.now_utc(), "done")
+    db.add_result(pid, "facebook", True, "123_suv")
+
+    n_sub = sum(1 for c in calls if str(c.url).endswith("/subscribed_apps"))
+    tc.post(f"/clients/{cid}", data={"name": "八万里租车", "description": "万象租车，有 SUV", "fb_page_id": "123",
+                                     "auto_reply": "1", "comment_reply": "1"})
+    assert db.get_client(cid)["comment_reply"] == 1
+    sub = [c for c in calls if str(c.url).endswith("/subscribed_apps")][n_sub:]
+    assert sub and b"feed" in sub[-1].read()  # 开了评论回复会订阅 feed
+
+    with TestClient(app) as anon:
+        # 问价格 -> 公开回复 + 私信，私信记进收件箱
+        n = len(sent_msgs)
+        _send_change(anon, _comment("123_suv_c1", "多少钱一天？", post_id="123_suv"))
+        ai_req = [c for c in calls if "ai.example.com" in str(c.url)][-1]
+        assert "八万里 SUV 周末特价" in json.loads(ai_req.content)["messages"][0]["content"]
+        assert comment_replies[-1] == ("https://graph.facebook.com/v26.0/123_suv_c1/comments", "已私信您～")
+        assert sent_msgs[-1]["recipient"] == {"comment_id": "123_suv_c1"} and len(sent_msgs) == n + 1
+        row = _row("123_suv_c1")
+        assert row["status"] == "replied" and row["dm"] and row["reply_id"] == f"reply_{len(comment_replies)}"
+        conv = _conv("psid_123_suv_c1")
+        assert conv["customer_name"] == "小王"
+        assert [m["sender"] for m in db.messages_for(conv["id"])] == ["customer", "ai"]
+
+        # Meta 重发 -> 不重复
+        k = len(comment_replies)
+        _send_change(anon, _comment("123_suv_c1", "多少钱一天？", post_id="123_suv"))
+        assert len(comment_replies) == k
+
+        # 同一个人在同一帖子再问 -> 还可以公开回复，但不再私信
+        _send_change(anon, _comment("123_suv_c2", "多少钱？带司机呢", post_id="123_suv"))
+        assert len(comment_replies) == k + 1 and len(sent_msgs) == n + 1
+        assert _row("123_suv_c2")["status"] == "replied" and not _row("123_suv_c2")["dm"]
+
+        # 主页自己的评论、本系统发出的回复 -> 忽略
+        _send_change(anon, _comment("123_suv_c3", "多少钱", from_id="123"))
+        _send_change(anon, {**_comment(f"reply_{k + 1}", "已私信您～"), "from": {}})
+        assert len(comment_replies) == k + 1
+        assert not [m for m in db.list_comments() if m["comment_id"] in ("123_suv_c3", f"reply_{k + 1}")]
+
+        # 点赞类 -> 忽略；投诉 -> 礼貌回复 + 待人工
+        _send_change(anon, _comment("123_feed_c4", "👍", from_id="u10"))
+        assert _row("123_feed_c4")["status"] == "skipped" and len(comment_replies) == k + 1
+        _send_change(anon, _comment("123_feed_c5", "服务太差了", from_id="u11"))
+        assert _row("123_feed_c5")["status"] == "human" and len(sent_msgs) == n + 1
+
+        # 删除、编辑评论 -> 不处理
+        _send_change(anon, {**_comment("123_feed_c6", "多少钱", from_id="u12"), "verb": "edited"})
+        assert not [m for m in db.list_comments() if m["comment_id"] == "123_feed_c6"]
+
+        # 没有 AI：用固定话术，只回顶层评论，每人每帖一次
+        monkeypatch.setattr(ai, "enabled", lambda: False)
+        tc.post(f"/clients/{cid}", data={"name": "八万里租车", "fb_page_id": "123", "auto_reply": "1",
+                                         "comment_reply": "1", "comment_public": "已私信",
+                                         "comment_dm": "您好，价格表发您"})
+        k, n = len(comment_replies), len(sent_msgs)
+        _send_change(anon, _comment("123_feed_c7", "ລາຄາເທົ່າໃດ", from_id="u20"))
+        assert comment_replies[-1][1] == "已私信" and sent_msgs[-1]["message"]["text"] == "您好，价格表发您"
+        _send_change(anon, _comment("123_feed_c8", "还有吗", from_id="u20"))
+        _send_change(anon, _comment("123_feed_c9", "回复别人", from_id="u21", parent="123_feed_c7"))
+        assert len(comment_replies) == k + 1 and len(sent_msgs) == n + 1
+        assert _row("123_feed_c8")["status"] == "skipped" and _row("123_feed_c9")["status"] == "skipped"
+
+        # Facebook 出错 -> 失败并记录原因
+        fail_fb["on"] = True
+        _send_change(anon, _comment("123_feed_c10", "多少钱", from_id="u30"))
+        fail_fb["on"] = False
+        assert _row("123_feed_c10")["status"] == "failed" and "Invalid token" in _row("123_feed_c10")["error"]
+
+        # 关掉评论回复 -> 不再处理
+        tc.post(f"/clients/{cid}", data={"name": "八万里租车", "fb_page_id": "123", "auto_reply": "1"})
+        _send_change(anon, _comment("123_feed_c11", "多少钱", from_id="u40"))
+        assert not [m for m in db.list_comments() if m["comment_id"] == "123_feed_c11"]
+
+    page = tc.get("/comments").text
+    assert "多少钱一天？" in page and "待人工" in page and "已回复" in page
+    assert "AI 回复评论" in tc.get(f"/clients/{cid}").text  # 模板里的 ai_enabled 不受 monkeypatch 影响

@@ -10,9 +10,10 @@ FastAPI + Jinja + SQLite，一个进程，没有前端构建步骤。
 ## 结构
 | 文件 | 职责 |
 |---|---|
-| `app/main.py` | 所有路由。页面：`/` `/posts/{id}` `/inbox` `/inbox/{id}` `/clients` `/clients/{id}` `/ai` |
+| `app/main.py` | 所有路由。页面：`/` `/posts/{id}` `/inbox` `/inbox/{id}` `/comments` `/clients` `/clients/{id}` `/ai` |
 | `app/publisher.py` | 定时任务：取到点的帖子 → 逐平台发布 → 记录结果 |
-| `app/messenger.py` | Messenger webhook 事件 → AI 回复 / 人工接管 / 转人工 |
+| `app/messenger.py` | Messenger webhook 事件 → AI 回复 / 人工接管 / 转人工；`feed` 变更转给 `comments.py` |
+| `app/comments.py` | 评论 → 公开回复 + 私信（Private Reply），私信记进收件箱 |
 | `app/facebook.py` `app/tiktok.py` `app/ai.py` | 外部接口，只做 HTTP，不碰数据库 |
 | `app/db.py` | 唯一碰 SQLite 的地方；新字段写进 `CLIENT_MIGRATIONS` |
 | `app/http.py` | 所有 HTTP 都走 `http.client()`，测试替换 `http.TRANSPORT` |
@@ -21,9 +22,10 @@ FastAPI + Jinja + SQLite，一个进程，没有前端构建步骤。
 ## 不能破坏的约定
 - **不重复发布**：`db.claim_post` 原子地把 `scheduled` 改成 `posting`；重试只发没有成功记录的平台（`db.succeeded_platforms`）。
 - **不重复回复**：消息按 Meta 的 `mid` 去重；回声消息的 `mid` 已存在 = 本系统发的，否则 = 真人回复 → 暂停 AI。
+- **评论不自己回自己**：按 `comment_id` 去重；`from.id` 是主页或 `comment_id` 是本系统发的回复（`reply_id`）就忽略；每人每帖最多私信一次。
 - `/webhooks/*` 和 `/static/*` 不需要登录，其余都要；webhook 必须校验 `X-Hub-Signature-256`。
 - 数据库里时间一律 UTC `YYYY-MM-DDTHH:MM:SSZ`；只在页面上按 `TIMEZONE` 显示。
-- AI 只能用店铺资料里的事实；回复必须是 `{"reply": ..., "handoff": ...}`。
+- AI 只能用店铺资料里的事实；回复必须是 `{"reply": ..., "handoff": ...}`；评论回复是 `{"reply", "dm", "handoff"}`，格式不对就不发。
 
 ## 界面原则
 - 不写标语、提示文字和次要标签；页面看不懂就改布局，不加说明。
