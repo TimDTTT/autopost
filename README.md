@@ -58,15 +58,16 @@ sudo certbot --nginx -d post.548980.online
 ```bash
 sudo apt install -y git
 cd /opt/autopost
-# 把这个文件夹变成 GitHub 仓库的副本（.env 和 data/ 保留；服务器上改过的代码会被覆盖）
-sudo git init -q
-sudo git remote add origin https://github.com/TimDTTT/autopost.git
-sudo git fetch -q origin main
-sudo git checkout -q -f -B main origin/main
+O=$(stat -c %U .)          # 代码目录的主人（一般是 autopost），git 用这个用户跑，文件归属不变
+# 把这个文件夹变成 GitHub 仓库的副本（.env、.venv 和 data/ 保留；服务器上改过的代码会被覆盖）
+sudo -H -u "$O" git init -q
+sudo -H -u "$O" git remote add origin https://github.com/TimDTTT/autopost.git
+sudo -H -u "$O" git fetch -q origin main
+sudo -H -u "$O" git checkout -q -f -B main origin/main
 # 第一次要手动重启，换上新代码，并确认能打开（端口换成你的）
 sudo systemctl restart autopost
 sleep 5 && curl -fsS -o /dev/null http://127.0.0.1:3900/static/style.css && echo 正常
-# 每 5 分钟检查一次
+# 每 5 分钟检查一次（cron 用 root 跑；脚本里 git/pip 会自动换成目录主人）
 (sudo crontab -l 2>/dev/null; echo '*/5 * * * * /opt/autopost/deploy/update.sh >> /var/log/autopost-update.log 2>&1') | sudo crontab -
 ```
 看更新记录：`tail /var/log/autopost-update.log`。想马上更新不等 5 分钟：`sudo /opt/autopost/deploy/update.sh`。

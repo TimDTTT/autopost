@@ -16,6 +16,12 @@ log() { echo "$(date '+%F %T') $*"; }
 exec 9>/tmp/autopost-update.lock
 flock -n 9 || exit 0                       # 上一次还没跑完
 
+# git 和 pip 用代码目录的主人来跑（例如 autopost 用户），文件归属不变，也避免 git 的 dubious ownership；
+# 只有重启服务用 root
+OWNER=$(stat -c %U .)
+if [ "$(id -un)" != "$OWNER" ]; then AS=(runuser -u "$OWNER" --); else AS=(); fi
+git() { "${AS[@]}" env HOME="$(getent passwd "$OWNER" | cut -d: -f6)" git "$@"; }
+
 # ---------- 运行方式 ----------
 if systemctl cat "$SERVICE" >/dev/null 2>&1; then
   MODE=systemd
@@ -34,7 +40,7 @@ install_deps() {                           # requirements.txt 变了才装依赖
   [ "$MODE" = systemd ] || return 0
   git diff --quiet "$1" "$2" -- requirements.txt && return 0
   if [ -x "$BIN/pip" ]; then
-    "$BIN/pip" install -q -r requirements.txt
+    "${AS[@]}" "$BIN/pip" install -q -r requirements.txt
   else
     log "requirements.txt 变了，但 $BIN 里没有 pip，请手动安装依赖"
   fi
@@ -61,7 +67,7 @@ git fetch -q origin main
 OLD=$(git rev-parse HEAD)
 NEW=$(git rev-parse origin/main)
 [ "$OLD" = "$NEW" ] && exit 0
-[ "$(cat .deploy-failed 2>/dev/null)" = "$NEW" ] && exit 0   # 这个提交上次部署失败过
+[ "$(cat /var/tmp/autopost-deploy-failed 2>/dev/null)" = "$NEW" ] && exit 0   # 这个提交上次部署失败过
 
 # 只部署 GitHub 上测试全部通过的提交（公开仓库，不需要 token）
 REPO=$(git remote get-url origin | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##')
@@ -73,7 +79,7 @@ print("ok" if done and all(r["conclusion"] in ("success", "skipped") for r in ru
 if [ "$STATE" = wait ]; then exit 0; fi
 if [ "$STATE" = failed ]; then
   log "跳过 ${NEW:0:7}：GitHub 测试没通过"
-  echo "$NEW" > .deploy-failed
+  echo "$NEW" > /var/tmp/autopost-deploy-failed
   exit 0
 fi
 
@@ -87,7 +93,7 @@ if install_deps "$OLD" "$NEW" && restart && healthy; then
 fi
 
 log "${NEW:0:7} 启动失败，退回 ${OLD:0:7}"
-echo "$NEW" > .deploy-failed
+echo "$NEW" > /var/tmp/autopost-deploy-failed
 git reset -q --hard "$OLD"
 install_deps "$NEW" "$OLD" || true
 restart
