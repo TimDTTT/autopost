@@ -8,6 +8,8 @@
 #   Docker ：没有这个服务、但装了 docker，就用 docker compose
 # 端口读不出来时用 AUTOPOST_PORT 指定，例如 crontab 里写 AUTOPOST_PORT=3900 /opt/autopost/deploy/update.sh
 set -euo pipefail
+# cron 的 PATH 很短（没有 /usr/sbin，runuser 在那里），这里补全，手动跑和 cron 跑环境一致
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 cd "$(dirname "$0")/.."
 
 SERVICE=${AUTOPOST_SERVICE:-autopost}
@@ -19,8 +21,10 @@ flock -n 9 || exit 0                       # 上一次还没跑完
 # git 和 pip 用代码目录的主人来跑（例如 autopost 用户），文件归属不变，也避免 git 的 dubious ownership；
 # 只有重启服务用 root
 OWNER=$(stat -c %U .)
+OWNER_HOME=$(getent passwd "$OWNER" | cut -d: -f6)
 if [ "$(id -un)" != "$OWNER" ]; then AS=(runuser -u "$OWNER" --); else AS=(); fi
-git() { "${AS[@]}" env HOME="$(getent passwd "$OWNER" | cut -d: -f6)" git "$@"; }
+as_owner() { "${AS[@]}" env HOME="$OWNER_HOME" "$@"; }
+git() { as_owner git "$@"; }
 
 # ---------- 运行方式 ----------
 if systemctl cat "$SERVICE" >/dev/null 2>&1; then
@@ -40,7 +44,7 @@ install_deps() {                           # requirements.txt 变了才装依赖
   [ "$MODE" = systemd ] || return 0
   git diff --quiet "$1" "$2" -- requirements.txt && return 0
   if [ -x "$BIN/pip" ]; then
-    "${AS[@]}" "$BIN/pip" install -q -r requirements.txt
+    as_owner "$BIN/pip" install -q --no-cache-dir -r requirements.txt || { log "安装依赖失败"; return 1; }
   else
     log "requirements.txt 变了，但 $BIN 里没有 pip，请手动安装依赖"
   fi
@@ -48,9 +52,9 @@ install_deps() {                           # requirements.txt 变了才装依赖
 
 restart() {
   if [ "$MODE" = systemd ]; then
-    systemctl restart "$SERVICE"
+    systemctl restart "$SERVICE" || { log "重启服务失败"; return 1; }
   else
-    docker compose up -d --build
+    docker compose up -d --build || { log "docker compose 失败"; return 1; }
   fi
 }
 
@@ -59,6 +63,10 @@ healthy() {
     sleep 5
     curl -fsS -o /dev/null "http://127.0.0.1:$PORT/static/style.css" && return 0
   done
+  log "启动后 2 分钟内打不开 http://127.0.0.1:$PORT/"
+  if [ "$MODE" = systemd ]; then
+    journalctl -u "$SERVICE" -n 20 --no-pager 2>&1 | sed 's/^/    /' || true
+  fi
   return 1
 }
 
