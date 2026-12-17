@@ -46,7 +46,25 @@ sudo certbot --nginx -d post.548980.online
 3. 腾讯云安全组放行 80 和 443 端口。
 4. 浏览器打开 `https://post.548980.online`，用 `.env` 里的账号密码登录。
 
-更新代码以后：`docker compose up -d --build`。
+### 5. 自动更新（推荐，只需设置一次）
+服务器每 5 分钟检查一次 GitHub：`main` 有新提交、而且 GitHub 上的测试通过了，就自动更新并重启；新版本启动失败会自动退回旧版本。`.env` 和 `data/` 不会被动到。
+
+```bash
+sudo apt install -y git
+cd /opt/autopost
+# 把这个文件夹变成 GitHub 仓库的副本（.env 和 data/ 保留）
+sudo git init -q
+sudo git remote add origin https://github.com/TimDTTT/autopost.git
+sudo git fetch -q origin main
+sudo git checkout -q -f -B main origin/main
+sudo docker compose up -d --build
+# 每 5 分钟检查一次
+(sudo crontab -l 2>/dev/null; echo '*/5 * * * * /opt/autopost/deploy/update.sh >> /opt/autopost/data/update.log 2>&1') | sudo crontab -
+```
+看更新记录：`tail data/update.log`。想马上更新不等 5 分钟：`sudo deploy/update.sh`。
+想暂停自动更新：`sudo crontab -e`，删掉那一行。
+
+没设置自动更新时，手动更新：`git pull && docker compose up -d --build`。
 备份：定期把 `data/` 文件夹打包下载。
 
 ---
