@@ -63,8 +63,9 @@ sudo git init -q
 sudo git remote add origin https://github.com/TimDTTT/autopost.git
 sudo git fetch -q origin main
 sudo git checkout -q -f -B main origin/main
-# 先手动更新一次，确认能跑（它会自己装依赖、重启、检查）
-sudo deploy/update.sh
+# 第一次要手动重启，换上新代码，并确认能打开（端口换成你的）
+sudo systemctl restart autopost
+sleep 5 && curl -fsS -o /dev/null http://127.0.0.1:3900/static/style.css && echo 正常
 # 每 5 分钟检查一次
 (sudo crontab -l 2>/dev/null; echo '*/5 * * * * /opt/autopost/deploy/update.sh >> /var/log/autopost-update.log 2>&1') | sudo crontab -
 ```
