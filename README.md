@@ -49,22 +49,29 @@ sudo certbot --nginx -d post.548980.online
 ### 5. 自动更新（推荐，只需设置一次）
 服务器每 5 分钟检查一次 GitHub：`main` 有新提交、而且 GitHub 上的测试通过了，就自动更新并重启；新版本启动失败会自动退回旧版本。`.env` 和 `data/` 不会被动到。
 
+`deploy/update.sh` 自动识别两种运行方式：
+- **systemd**：有名为 `autopost` 的服务就用它。Python 环境和端口从服务的启动命令（`ExecStart`）里读，`requirements.txt` 变了会自动装依赖，然后 `systemctl restart autopost`
+- **Docker**：没有这个服务、但装了 docker，就用 `docker compose up -d --build`
+
+服务名不是 `autopost`，或者端口读不出来时，在 crontab 那一行前面加上 `AUTOPOST_SERVICE=名字` 或 `AUTOPOST_PORT=端口`。
+
 ```bash
 sudo apt install -y git
 cd /opt/autopost
-# 把这个文件夹变成 GitHub 仓库的副本（.env 和 data/ 保留）
+# 把这个文件夹变成 GitHub 仓库的副本（.env 和 data/ 保留；服务器上改过的代码会被覆盖）
 sudo git init -q
 sudo git remote add origin https://github.com/TimDTTT/autopost.git
 sudo git fetch -q origin main
 sudo git checkout -q -f -B main origin/main
-sudo docker compose up -d --build
+# 先手动更新一次，确认能跑（它会自己装依赖、重启、检查）
+sudo deploy/update.sh
 # 每 5 分钟检查一次
-(sudo crontab -l 2>/dev/null; echo '*/5 * * * * /opt/autopost/deploy/update.sh >> /opt/autopost/data/update.log 2>&1') | sudo crontab -
+(sudo crontab -l 2>/dev/null; echo '*/5 * * * * /opt/autopost/deploy/update.sh >> /var/log/autopost-update.log 2>&1') | sudo crontab -
 ```
-看更新记录：`tail data/update.log`。想马上更新不等 5 分钟：`sudo deploy/update.sh`。
+看更新记录：`tail /var/log/autopost-update.log`。想马上更新不等 5 分钟：`sudo /opt/autopost/deploy/update.sh`。
 想暂停自动更新：`sudo crontab -e`，删掉那一行。
 
-没设置自动更新时，手动更新：`git pull && docker compose up -d --build`。
+没设置自动更新时，手动更新：`git pull`，再 `sudo systemctl restart autopost`（Docker 方式用 `docker compose up -d --build`）。
 备份：定期把 `data/` 文件夹打包下载。
 
 ---

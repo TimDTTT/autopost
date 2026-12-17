@@ -2,12 +2,61 @@
 # 自动更新：GitHub 上 main 有新提交、而且测试通过，就更新代码并重启。
 # 新版本起不来会自动退回旧版本，并且不再重试这个提交。
 # 由 cron 每 5 分钟运行一次（安装方法见 README“自动更新”）。
+#
+# 两种运行方式都支持，自动识别：
+#   systemd：有名为 $AUTOPOST_SERVICE（默认 autopost）的服务。Python 环境和端口从服务的启动命令里读出来
+#   Docker ：没有这个服务、但装了 docker，就用 docker compose
+# 端口读不出来时用 AUTOPOST_PORT 指定，例如 crontab 里写 AUTOPOST_PORT=3900 /opt/autopost/deploy/update.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+SERVICE=${AUTOPOST_SERVICE:-autopost}
+log() { echo "$(date '+%F %T') $*"; }
 
 exec 9>/tmp/autopost-update.lock
 flock -n 9 || exit 0                       # 上一次还没跑完
 
+# ---------- 运行方式 ----------
+if systemctl cat "$SERVICE" >/dev/null 2>&1; then
+  MODE=systemd
+  EXEC=$(systemctl show -p ExecStart --value "$SERVICE")
+  BIN=$(dirname "$(sed -nE 's/.*path=([^ ;]+).*/\1/p' <<<"$EXEC")")
+  PORT=${AUTOPOST_PORT:-$(grep -oE -- '--port[= ]+[0-9]+|--bind[= ]+[^ ;]*:[0-9]+|-b +[^ ;]*:[0-9]+' <<<"$EXEC" | grep -oE '[0-9]+$' | head -1 || true)}
+elif command -v docker >/dev/null 2>&1; then
+  MODE=docker
+  PORT=${AUTOPOST_PORT:-8000}
+else
+  log "找不到 systemd 服务 $SERVICE，也没有 docker，不知道怎么重启"; exit 1
+fi
+PORT=${PORT:-8000}
+
+install_deps() {                           # requirements.txt 变了才装依赖（只在 systemd 方式需要）
+  [ "$MODE" = systemd ] || return 0
+  git diff --quiet "$1" "$2" -- requirements.txt && return 0
+  if [ -x "$BIN/pip" ]; then
+    "$BIN/pip" install -q -r requirements.txt
+  else
+    log "requirements.txt 变了，但 $BIN 里没有 pip，请手动安装依赖"
+  fi
+}
+
+restart() {
+  if [ "$MODE" = systemd ]; then
+    systemctl restart "$SERVICE"
+  else
+    docker compose up -d --build
+  fi
+}
+
+healthy() {
+  for _ in $(seq 1 24); do                 # 最多等 2 分钟
+    sleep 5
+    curl -fsS -o /dev/null "http://127.0.0.1:$PORT/static/style.css" && return 0
+  done
+  return 1
+}
+
+# ---------- 有没有新版本 ----------
 git fetch -q origin main
 OLD=$(git rev-parse HEAD)
 NEW=$(git rev-parse origin/main)
@@ -23,29 +72,24 @@ done = runs and all(r["status"] == "completed" for r in runs)
 print("ok" if done and all(r["conclusion"] in ("success", "skipped") for r in runs) else "failed" if done else "wait")')
 if [ "$STATE" = wait ]; then exit 0; fi
 if [ "$STATE" = failed ]; then
-  echo "$(date '+%F %T') 跳过 ${NEW:0:7}：GitHub 测试没通过"
+  log "跳过 ${NEW:0:7}：GitHub 测试没通过"
   echo "$NEW" > .deploy-failed
   exit 0
 fi
 
-echo "$(date '+%F %T') 更新 ${OLD:0:7} -> ${NEW:0:7}"
+# ---------- 更新 ----------
+log "更新 ${OLD:0:7} -> ${NEW:0:7}（$MODE，端口 $PORT）"
 git merge -q --ff-only origin/main
-docker compose up -d --build
-
-healthy() {
-  for _ in $(seq 1 24); do                 # 最多等 2 分钟
-    sleep 5
-    curl -fsS -o /dev/null http://127.0.0.1:8000/static/style.css && return 0
-  done
-  return 1
-}
-if healthy; then
-  echo "$(date '+%F %T') 完成 ${NEW:0:7}"
-  docker image prune -f >/dev/null
-else
-  echo "$(date '+%F %T') ${NEW:0:7} 启动失败，退回 ${OLD:0:7}"
-  echo "$NEW" > .deploy-failed
-  git reset -q --hard "$OLD"
-  docker compose up -d --build
-  exit 1
+if install_deps "$OLD" "$NEW" && restart && healthy; then
+  log "完成 ${NEW:0:7}"
+  [ "$MODE" = docker ] && docker image prune -f >/dev/null
+  exit 0
 fi
+
+log "${NEW:0:7} 启动失败，退回 ${OLD:0:7}"
+echo "$NEW" > .deploy-failed
+git reset -q --hard "$OLD"
+install_deps "$NEW" "$OLD" || true
+restart
+healthy && log "已退回 ${OLD:0:7}" || log "退回后仍然起不来，请人工检查：journalctl -u $SERVICE -n 50"
+exit 1
