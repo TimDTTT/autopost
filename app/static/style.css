@@ -55,6 +55,7 @@ a.item:hover { background: var(--hover); }
 .item .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .item .error { color: var(--red); font-size: 12px; margin-top: 2px; }
+.meta.conns { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .item .reply-line { color: var(--muted); font-size: 13px; margin-top: 4px; white-space: nowrap;
                     overflow: hidden; text-overflow: ellipsis; }
 .empty { color: var(--faint); padding: 48px 0; text-align: center; }
@@ -66,6 +67,10 @@ a.item:hover { background: var(--hover); }
 .s-posting::before, .s-partial::before, .s-paused::before, .s-rendering::before { background: var(--orange); }
 .s-done::before, .s-live::before, .s-replied::before { background: var(--green); }
 .s-failed::before, .s-human::before { background: var(--red); }
+
+h2.conn { display: flex; align-items: center; gap: 10px; }
+h2.conn .status { font-weight: 400; }
+.page > .error, form > .error { color: var(--red); font-size: 12px; margin: -4px 0 8px; word-break: break-word; }
 
 /* ---------- 表单 ---------- */
 input[type=text], input[type=password], input[type=number], input[type=datetime-local], select, textarea {

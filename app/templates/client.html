@@ -1,9 +1,14 @@
 {% extends "base.html" %}
 {% block title %}{{ client.name }}{% endblock %}
+{% macro conn(st, name, checked) -%}
+  <span class="status {{ CONN_CSS.get(st or '', '') }}" title="{{ ('检查于 ' ~ (checked|localtime)) if checked }}">
+    {{- CONN_LABEL.get(st or '', st) }}{{ ' · ' ~ name if name and st in ('ok', 'limited') }}</span>
+{%- endmacro %}
 {% block content %}
 <div class="head">
   <a class="quiet btn" href="/clients" aria-label="返回">←</a>
   <h1>{{ client.name }}</h1>
+  <form class="inline" method="post" action="/clients/{{ client.id }}/check"><button>检查连接</button></form>
   <a class="btn" href="/posts/new?client_id={{ client.id }}">新帖</a>
 </div>
 
@@ -15,7 +20,8 @@
     <label class="field"><span>语气</span><input type="text" name="tone" value="{{ client.tone }}"></label>
   </div>
 
-  <h2>Facebook</h2>
+  <h2 class="conn">Facebook {{ conn(client.fb_status, client.fb_page_name, client.fb_checked_at) }}</h2>
+  {% if client.fb_status == 'error' %}<div class="error">{{ client.fb_error }}</div>{% endif %}
   <div class="grid">
     <label class="field"><span>主页 ID</span><input type="text" name="fb_page_id" value="{{ client.fb_page_id }}"></label>
     <label class="field"><span>主页 Token</span>
@@ -49,18 +55,17 @@
   <div class="bar" style="margin-top:20px"><button class="primary">保存</button></div>
 </form>
 
-<h2>TikTok</h2>
+<h2 class="conn">TikTok {{ conn(client.tt_status, '@' ~ client.tt_username if client.tt_username else '', client.tt_checked_at) }}</h2>
+{% if client.tt_status == 'error' %}<div class="error">{{ client.tt_error }}</div>{% endif %}
 {% if client.tt_access_token %}
 <div class="bar">
-  <span class="status s-live">{{ '@' ~ client.tt_username if client.tt_username else '已连接' }}</span>
-  <span class="spacer"></span>
   <a class="btn" href="/clients/{{ client.id }}/tiktok/connect">重新连接</a>
   <form class="inline" method="post" action="/clients/{{ client.id }}/tiktok/disconnect"><button class="quiet danger">断开</button></form>
 </div>
 {% elif tiktok_ready() %}
 <a class="btn" href="/clients/{{ client.id }}/tiktok/connect">连接 TikTok</a>
 {% else %}
-<span class="status">未配置</span>
+<span class="status s-failed">服务器没配置 TikTok 应用</span>
 {% endif %}
 
 <form method="post" action="/clients/{{ client.id }}/delete" style="margin-top:48px"

@@ -104,6 +104,7 @@ CLIENT_FIELDS = [
     "tt_open_id", "tt_access_token", "tt_refresh_token", "tt_expires_at", "tt_username",
     "auto_reply", "reply_instructions", "away_message",
     "comment_reply", "comment_public", "comment_dm",
+    "fb_status", "fb_error", "fb_page_name", "fb_checked_at", "tt_status", "tt_error", "tt_checked_at",
 ]
 
 # 旧数据库升级时补上的字段
@@ -114,6 +115,13 @@ CLIENT_MIGRATIONS = {
     "comment_reply": "INTEGER DEFAULT 0",
     "comment_public": "TEXT DEFAULT ''",
     "comment_dm": "TEXT DEFAULT ''",
+    "fb_status": "TEXT DEFAULT ''",      # ''=未连接 / ok / error
+    "fb_error": "TEXT DEFAULT ''",
+    "fb_page_name": "TEXT DEFAULT ''",
+    "fb_checked_at": "TEXT DEFAULT ''",
+    "tt_status": "TEXT DEFAULT ''",      # ''=未连接 / ok / limited（仅自己可见）/ error
+    "tt_error": "TEXT DEFAULT ''",
+    "tt_checked_at": "TEXT DEFAULT ''",
 }
 
 

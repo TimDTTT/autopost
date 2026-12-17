@@ -21,7 +21,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, comments, config, db, facebook, media, messenger, publisher, studio, tiktok
+from . import ai, comments, config, connections, db, facebook, media, messenger, publisher, studio, tiktok
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("autopost")
@@ -56,6 +56,8 @@ async def lifespan(_app):
         sched = BackgroundScheduler(timezone="UTC")
         sched.add_job(publisher.run_due, "interval", seconds=config.POLL_SECONDS,
                       max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc))
+        sched.add_job(connections.check_all, "interval", hours=6, max_instances=1, coalesce=True,
+                      next_run_time=datetime.now(timezone.utc))
         sched.start()
         log.info("scheduler started, every %ss", config.POLL_SECONDS)
     yield
@@ -125,7 +127,7 @@ templates.env.globals.update(
     STATUS_LABEL=STATUS_LABEL, PLATFORMS=publisher.PLATFORMS, local_input=local_input, is_video=is_video,
     ai_enabled=ai.enabled, needs_human_count=db.count_needs_human, is_paused=messenger.is_paused,
     messenger_ready=messenger_ready, tiktok_ready=tiktok_ready, COMMENT_LABEL=comments.STATUS_LABEL,
-    RESULT_LABEL=RESULT_LABEL, thumb_name=studio.thumb_name,
+    RESULT_LABEL=RESULT_LABEL, thumb_name=studio.thumb_name, CONN_LABEL=connections.LABEL, CONN_CSS=connections.CSS,
 )
 
 
@@ -437,15 +439,28 @@ def update_client(client_id: int, name: str = Form(...), description: str = Form
 
     # 保存即检查：有主页就测试连接，开了自动回复就订阅消息（开了评论回复再订阅 feed）
     c = db.get_client(client_id)
-    if not (c["fb_page_id"] and c["fb_page_token"]):
-        return redirect(f"/clients/{client_id}", msg="已保存")
+    if connections.check_facebook(c) != "ok":
+        c = db.get_client(client_id)
+        if not c["fb_status"]:
+            return redirect(f"/clients/{client_id}", msg="已保存")
+        return redirect(f"/clients/{client_id}", err=f"已保存，但 Facebook 连接失败：{c['fb_error']}")
+    c = db.get_client(client_id)
     try:
-        page_name = facebook.check_page(c["fb_page_id"], c["fb_page_token"])
         if (c["auto_reply"] or c["comment_reply"]) and messenger_ready():
             facebook.subscribe_page(c["fb_page_id"], c["fb_page_token"], comments=bool(c["comment_reply"]))
     except Exception as e:  # noqa: BLE001
-        return redirect(f"/clients/{client_id}", err=f"已保存，但 Facebook 连接失败：{e}")
-    return redirect(f"/clients/{client_id}", msg=f"已保存 · {page_name}")
+        return redirect(f"/clients/{client_id}", err=f"已保存，但订阅消息失败：{e}")
+    return redirect(f"/clients/{client_id}", msg=f"已保存 · {c['fb_page_name']}")
+
+
+@app.post("/clients/{client_id}/check")
+def check_client(client_id: int):
+    connections.check(client_id)
+    c = db.get_client(client_id)
+    bad = [x for x, st in (("Facebook", c["fb_status"]), ("TikTok", c["tt_status"])) if st == "error"]
+    if bad:
+        return redirect(f"/clients/{client_id}", err="、".join(bad) + " 连接失败")
+    return redirect(f"/clients/{client_id}", msg="已检查")
 
 
 @app.post("/clients/{client_id}/delete")
@@ -480,13 +495,15 @@ def tiktok_callback(state: str = "", code: str = "", error: str = "", error_desc
         db.save_client(fields, client_id)
     except Exception as e:  # noqa: BLE001
         return redirect(f"/clients/{client_id}", err=f"TikTok 连接失败：{e}")
+    if connections.check_tiktok(db.get_client(client_id)) == "limited":
+        return redirect(f"/clients/{client_id}", msg="TikTok 已连接 · 应用未过审核，发出的内容仅自己可见")
     return redirect(f"/clients/{client_id}", msg="TikTok 已连接")
 
 
 @app.post("/clients/{client_id}/tiktok/disconnect")
 def tiktok_disconnect(client_id: int):
     db.save_client({"tt_open_id": "", "tt_access_token": "", "tt_refresh_token": "",
-                    "tt_expires_at": "", "tt_username": ""}, client_id)
+                    "tt_expires_at": "", "tt_username": "", "tt_status": "", "tt_error": ""}, client_id)
     return redirect(f"/clients/{client_id}", msg="TikTok 已断开")
 
 

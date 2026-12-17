@@ -46,6 +46,14 @@ def _publish_one(platform: str, client: dict, post: dict) -> str:
     raise ValueError(f"未知平台 {platform}")
 
 
+def _note(client_id: int, platform: str, ok: bool, error: str = ""):
+    from . import connections  # connections 也用到本模块，延迟导入避免循环
+    try:
+        connections.note_publish(client_id, platform, ok, error)
+    except Exception:  # noqa: BLE001 - 状态记录失败不影响发布
+        log.exception("更新连接状态失败")
+
+
 def publish_post(post_id: int) -> str:
     """发布一条已被 claim 的帖子。已成功的平台不会重复发。返回最终状态。"""
     post = db.get_post(post_id)
@@ -59,10 +67,12 @@ def publish_post(post_id: int) -> str:
         try:
             remote = _publish_one(platform, client, post)
             db.add_result(post_id, platform, True, remote_id=remote)
+            _note(client["id"], platform, True)
             done.add(platform)
             log.info("post %s -> %s ok %s", post_id, platform, remote)
         except Exception as e:  # noqa: BLE001 - 记录任何错误，继续发其他平台
             db.add_result(post_id, platform, False, error=str(e)[:1000])
+            _note(client["id"], platform, False, str(e))
             log.warning("post %s -> %s failed: %s", post_id, platform, e)
 
     wanted = set(post["platforms"])

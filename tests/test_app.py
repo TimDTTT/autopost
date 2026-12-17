@@ -547,3 +547,55 @@ def test_text_layout():
     import unicodedata
     assert not any(unicodedata.category(line[0]).startswith("M") for line in lines)
     assert "".join(lines).replace(" ", "") == "ເຊົ່າລົດ SUV ລາຄາພິເສດທ້າຍອາທິດນີ້ ສຳລັບລູກຄ້າໃໝ່".replace(" ", "")
+
+
+# ---------------- 连接状态 ----------------
+def test_connection_status(tc):
+    from app import connections
+    r = tc.post("/clients", data={"name": "新店"})
+    cid = [c for c in db.list_clients() if c["name"] == "新店"][0]["id"]
+    page = tc.get("/clients").text
+    assert "Facebook 未连接" in page and "TikTok 未连接" in page
+
+    # 填了主页 -> 保存时检查 -> 已连接 · 主页名
+    r = tc.post(f"/clients/{cid}", data={"name": "新店", "fb_page_id": "123", "fb_page_token": "tok"})
+    c = db.get_client(cid)
+    assert c["fb_status"] == "ok" and c["fb_page_name"] == "测试主页" and c["fb_checked_at"]
+    assert "已连接 · 测试主页" in tc.get(f"/clients/{cid}").text
+
+    # token 失效 -> 检查连接 -> 连接失败 + 原因
+    fail_fb["on"] = True
+    r = tc.post(f"/clients/{cid}/check")
+    fail_fb["on"] = False
+    assert "Facebook 连接失败" in r.text and "Invalid token" in r.text
+    assert db.get_client(cid)["fb_status"] == "error"
+    assert "Facebook 连接失败" in tc.get("/clients").text
+
+    # 恢复后再检查 -> 正常
+    tc.post(f"/clients/{cid}/check")
+    assert db.get_client(cid)["fb_status"] == "ok"
+
+    # TikTok：未过审核只能 SELF_ONLY -> 仅自己可见
+    r = tc.get(f"/clients/{cid}/tiktok/connect", follow_redirects=False)
+    state = dict(httpx.URL(r.headers["location"]).params)["state"]
+    r = tc.get("/tiktok/callback", params={"state": state, "code": "abc"})
+    assert "仅自己可见" in r.text
+    assert db.get_client(cid)["tt_status"] == "limited"
+    assert "仅自己可见 · @shop" in tc.get(f"/clients/{cid}").text
+
+    # 发布时 token 失效 -> 立即标记连接失败；发布成功 -> 恢复正常
+    fail_fb["on"] = True
+    tc.post("/posts", data={"client_id": cid, "text": "x", "platforms": ["facebook"], "action": "now"})
+    publisher.run_due()
+    fail_fb["on"] = False
+    assert db.get_client(cid)["fb_status"] == "error"
+    tc.post("/posts", data={"client_id": cid, "text": "y", "platforms": ["facebook"], "action": "now"})
+    publisher.run_due()
+    assert db.get_client(cid)["fb_status"] == "ok"
+
+    # 断开 TikTok -> 未连接；定时检查全部店铺不报错
+    tc.post(f"/clients/{cid}/tiktok/disconnect")
+    assert db.get_client(cid)["tt_status"] == ""
+    connections.check_all()
+    assert db.get_client(cid)["fb_status"] == "ok"
+    tc.post(f"/clients/{cid}/delete")

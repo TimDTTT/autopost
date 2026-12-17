@@ -10,14 +10,15 @@
 
 <div class="list">
   {% for c in clients %}
-  {% set on = [] %}
-  {% if c.fb_page_id and c.fb_page_token %}{% set _ = on.append('Facebook') %}{% endif %}
-  {% if c.tt_access_token %}{% set _ = on.append('TikTok' ~ (' @' ~ c.tt_username if c.tt_username else '')) %}{% endif %}
-  {% if c.auto_reply %}{% set _ = on.append('自动回复') %}{% endif %}
   <a class="item" href="/clients/{{ c.id }}">
     <div class="body">
       <div class="title">{{ c.name }}</div>
-      <div class="meta">{{ on|join(' · ') or '未连接' }}</div>
+      <div class="meta conns">
+        <span class="status {{ CONN_CSS.get(c.fb_status or '', '') }}">Facebook {{ CONN_LABEL.get(c.fb_status or '', '') }}</span>
+        <span class="status {{ CONN_CSS.get(c.tt_status or '', '') }}">TikTok {{ CONN_LABEL.get(c.tt_status or '', '') }}</span>
+        {% if c.auto_reply %}<span>自动回复</span>{% endif %}
+        {% if c.comment_reply %}<span>评论回复</span>{% endif %}
+      </div>
     </div>
   </a>
   {% endfor %}
