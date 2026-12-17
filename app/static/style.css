@@ -63,7 +63,7 @@ a.item:hover { background: var(--hover); }
 .status { flex: none; font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .s-scheduled::before { background: var(--blue); }
-.s-posting::before, .s-partial::before, .s-paused::before { background: var(--orange); }
+.s-posting::before, .s-partial::before, .s-paused::before, .s-rendering::before { background: var(--orange); }
 .s-done::before, .s-live::before, .s-replied::before { background: var(--green); }
 .s-failed::before, .s-human::before { background: var(--red); }
 
@@ -123,6 +123,26 @@ form.inline { display: inline; }
 .results div { font-size: 13px; padding: 4px 0; }
 .results .ok { color: var(--green); }
 .results .bad { color: var(--red); }
+
+/* ---------- 素材库 ---------- */
+.uploader { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
+.uploader input[type=file] { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); }
+.assets { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+.asset { position: relative; aspect-ratio: 3 / 4; cursor: pointer; border-radius: 8px; overflow: hidden;
+         background: var(--side); outline: 2px solid transparent; outline-offset: -2px; }
+.asset img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.asset input { display: none; }
+.asset:has(input:checked) { outline-color: var(--accent); }
+.asset:has(input:checked)::after { content: "✓"; position: absolute; top: 6px; left: 6px; width: 20px; height: 20px;
+         border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; line-height: 20px; text-align: center; }
+.asset .dur, .asset .uses { position: absolute; bottom: 6px; padding: 0 6px; border-radius: 4px;
+         background: rgba(0,0,0,.55); color: #fff; font-size: 11px; line-height: 18px; }
+.asset .dur { left: 6px; }
+.asset .uses { right: 6px; }
+.asset .x { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; padding: 0; border: none;
+            border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; font-size: 12px; line-height: 22px; opacity: 0; }
+.asset:hover .x { opacity: 1; }
+.tracks .item { padding: 8px; }
 
 /* ---------- 收件箱：两栏 ---------- */
 .split { display: flex; height: 100vh; }

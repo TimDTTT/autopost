@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% set locked = post.status in ('done', 'posting') %}
+{% set locked = post.status in ('done', 'posting', 'rendering') %}
 {% block title %}{{ '帖子' if post.id else '新帖' }}{% endblock %}
 {% block content %}
 <div class="head">
   <a class="quiet btn" href="/" aria-label="返回">←</a>
   <h1>{{ '新帖' if not post.id else STATUS_LABEL[post.status] }}</h1>
-  {% if post.status in ('failed', 'partial') %}
+  {% if post.status in ('failed', 'partial') and not results|selectattr('platform', 'equalto', 'render')|list %}
   <form class="inline" method="post" action="/posts/{{ post.id }}/retry"><button>重试</button></form>
   {% endif %}
 </div>
@@ -14,7 +14,7 @@
 <div class="composer">
   <div class="top"><b>{% for c in clients if c.id == post.client_id %}{{ c.name }}{% endfor %}</b>
     <span class="spacer"></span>
-    <span class="muted">{% for pl in post.platforms %}{{ PLATFORMS[pl] }}{{ ' · ' if not loop.last }}{% endfor %}</span></div>
+    <span class="muted">{% for pl in post.platforms %}{{ PLATFORMS.get(pl, pl) }}{{ ' · ' if not loop.last }}{% endfor %}</span></div>
   <div class="text">{{ post.text }}</div>
   {% if post.media %}<div class="thumbs">
     {% for m in post.media %}<div class="thumb">{% if is_video(m) %}<video src="/media/{{ m }}" muted></video>{% else %}<img src="/media/{{ m }}" alt="">{% endif %}</div>{% endfor %}
@@ -60,7 +60,7 @@
 {% if results %}
 <div class="results">
   {% for r in results %}
-  <div class="{{ 'ok' if r.ok else 'bad' }}">{{ PLATFORMS[r.platform] }} · {{ r.created_at|localtime }} · {{ ('✓ ' ~ r.remote_id) if r.ok else r.error }}</div>
+  <div class="{{ 'ok' if r.ok else 'bad' }}">{{ RESULT_LABEL.get(r.platform, r.platform) }} · {{ r.created_at|localtime }} · {{ ('✓ ' ~ r.remote_id) if r.ok else r.error }}</div>
   {% endfor %}
 </div>
 {% endif %}

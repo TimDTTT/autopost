@@ -22,11 +22,11 @@
       <div class="title">{{ (p.text.strip().split('\n')[0] if p.text.strip()) or '—' }}</div>
       <div class="meta">
         {{ p.client_name }}
-        {%- for pl in p.platforms %} · {{ PLATFORMS[pl] }}{% endfor %}
+        {%- for pl in p.platforms %} · {{ PLATFORMS.get(pl, pl) }}{% endfor %}
         {%- if p.media %} · {{ p.media|length }} {{ '个视频' if is_video(p.media[0]) else '张图' }}{% endif %}
         {%- if p.scheduled_at %} · {{ p.scheduled_at|localtime }}{% endif %}
       </div>
-      {% for r in p.errors %}<div class="error">{{ PLATFORMS[r.platform] }}：{{ r.error }}</div>{% endfor %}
+      {% for r in p.errors %}<div class="error">{{ RESULT_LABEL.get(r.platform, r.platform) }}：{{ r.error }}</div>{% endfor %}
     </div>
     <span class="status s-{{ p.status }}">{{ STATUS_LABEL[p.status] }}</span>
   </a>

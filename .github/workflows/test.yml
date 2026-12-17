@@ -9,5 +9,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg fonts-noto-cjk fonts-noto-core
       - run: pip install -r requirements.txt pytest
       - run: pytest -q

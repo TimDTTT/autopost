@@ -180,3 +180,50 @@ def comment_reply(client: dict, comment: str, post_text: str = "") -> tuple[str,
         raise AIError("AI 返回的内容不是 JSON：" + content[:300])  # 评论是公开的，格式不对宁可不回
     return (str(data.get("reply") or "").strip(), str(data.get("dm") or "").strip(),
             bool(data.get("handoff")))
+
+
+
+VIDEO_PROMPT = """你是一家店的短视频运营，给一条 Reels / TikTok 竖屏短视频写文字。视频是用店铺自己的照片和视频剪的。
+
+店铺：{name}
+店铺介绍和事实（只能用这些事实，不要编造价格、优惠或地址）：
+{description}
+语气：{tone}
+语言（按顺序，每种语言一段）：{languages}
+这次的主题：{topic}
+
+要写两样东西：
+- hook：叠在视频上的大字，第一秒就要让人停下来。每种语言一行，每行不超过 14 个字
+- caption：发布时的文案，2 到 4 句，结尾带 3 到 5 个 hashtag
+资料里没有的具体信息（价格等）不要写。
+只输出 JSON：{{"hook": "...", "caption": "..."}}"""
+
+
+def video_copy(client: dict, topic: str = "") -> tuple[str, str]:
+    """给自动剪辑的视频写 (叠字 hook, 发布文案)。"""
+    if not enabled():
+        raise AIError("AI 未配置")
+    prompt = VIDEO_PROMPT.format(
+        name=client["name"], description=client.get("description") or "（无）",
+        tone=client.get("tone") or "亲切、简洁", languages=client.get("languages") or "中文",
+        topic=topic or "介绍这家店，吸引本地人关注")
+    with http.client(timeout=120) as c:
+        resp = c.post(f"{config.AI_BASE_URL}/chat/completions",
+                      headers={"Authorization": f"Bearer {config.AI_API_KEY}"},
+                      json={"model": config.AI_MODEL, "temperature": 0.9,
+                            "messages": [{"role": "user", "content": prompt}]})
+    if resp.status_code >= 400:
+        raise AIError(f"AI 接口出错：HTTP {resp.status_code} {resp.text[:300]}")
+    try:
+        content = resp.json()["choices"][0]["message"]["content"].strip()
+    except (KeyError, IndexError, ValueError):
+        raise AIError("AI 接口返回格式不对：" + resp.text[:300])
+    m = re.search(r"\{.*\}", content, re.S)
+    try:
+        data = json.loads(m.group(0)) if m else {}
+    except json.JSONDecodeError:
+        data = {}
+    hook, caption = str(data.get("hook") or "").strip(), str(data.get("caption") or "").strip()
+    if not caption:
+        raise AIError("AI 返回的内容不对：" + content[:300])
+    return hook, caption

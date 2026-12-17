@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}素材{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>素材</h1>
+  {% if clients|length > 1 %}
+  <form method="get">
+    <select name="client_id" onchange="this.form.submit()" aria-label="店铺">
+      {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id == client_id }}>{{ c.name }}</option>{% endfor %}
+    </select>
+  </form>
+  {% endif %}
+  {% if not ffmpeg_ok %}<span class="status s-failed">没有 ffmpeg</span>
+  {% elif not fonts_ok %}<span class="status s-partial">缺字体</span>
+  {% elif not shaping_ok %}<span class="status s-partial">缺 libraqm</span>{% endif %}
+  {% if ffmpeg_ok %}<button class="primary" form="make" {{ 'disabled' if not assets }}>生成视频</button>{% endif %}
+</div>
+
+<form class="uploader" method="post" action="/assets/upload" enctype="multipart/form-data">
+  <input type="hidden" name="client_id" value="{{ client_id }}">
+  <input type="file" name="files" multiple accept="image/*,video/*" aria-label="选择照片或视频" required>
+  <button>上传</button>
+</form>
+
+<form id="make" method="post" action="/assets/video">
+  <input type="hidden" name="client_id" value="{{ client_id }}">
+  <div class="assets">
+    {% for a in assets %}
+    <label class="asset">
+      <input type="checkbox" name="asset_ids" value="{{ a.id }}" aria-label="选择">
+      <img src="/media/{{ thumb_name(a.file) }}" alt="" loading="lazy">
+      {% if a.kind == 'video' %}<span class="dur">{{ '%d:%02d' % (a.duration // 60, a.duration % 60) }}</span>{% endif %}
+      {% if a.uses %}<span class="uses" title="已用次数">×{{ a.uses }}</span>{% endif %}
+      <button class="x" formaction="/assets/{{ a.id }}/delete" formnovalidate aria-label="删除">✕</button>
+    </label>
+    {% else %}
+    <div class="empty" style="grid-column: 1 / -1">没有素材</div>
+    {% endfor %}
+  </div>
+</form>
+
+<h2>音乐</h2>
+<form class="uploader" method="post" action="/music/upload" enctype="multipart/form-data">
+  <input type="hidden" name="client_id" value="{{ client_id }}">
+  <input type="file" name="files" multiple accept="audio/*" aria-label="选择音乐" required>
+  <button>上传</button>
+</form>
+<div class="list tracks">
+  {% for m in music %}
+  <div class="item">
+    <div class="body"><div class="title">{{ m }}</div></div>
+    <form class="inline" method="post" action="/music/delete">
+      <input type="hidden" name="name" value="{{ m }}"><input type="hidden" name="client_id" value="{{ client_id }}">
+      <button class="quiet danger" aria-label="删除">删除</button>
+    </form>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

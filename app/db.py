@@ -1,5 +1,6 @@
 """SQLite 存储：客户（主页/账号）、帖子、发布结果。"""
 import json
+import random
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -78,6 +79,19 @@ CREATE TABLE IF NOT EXISTS comments (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_comments_client ON comments(client_id, id);
+CREATE TABLE IF NOT EXISTS assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    file TEXT NOT NULL,            -- MEDIA_DIR 里的文件名
+    kind TEXT NOT NULL,            -- image / video
+    width INTEGER DEFAULT 0,
+    height INTEGER DEFAULT 0,
+    duration REAL DEFAULT 0,
+    uses INTEGER DEFAULT 0,        -- 被剪进视频的次数，少的优先用
+    last_used_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assets_client ON assets(client_id, id);
 CREATE TABLE IF NOT EXISTS oauth_states (
     state TEXT PRIMARY KEY,
     client_id INTEGER NOT NULL,
@@ -131,6 +145,11 @@ def init():
                 c.execute(f"ALTER TABLE clients ADD COLUMN {col} {ddl}")
         # 上次运行时如果有帖子正在发布中被中断，标记为失败让人工检查，避免重复发布
         c.execute("UPDATE posts SET status='failed' WHERE status='posting'")
+        # 剪辑到一半被重启：标记失败，记下原因
+        for r in c.execute("SELECT id FROM posts WHERE status='rendering'").fetchall():
+            c.execute("INSERT INTO results (post_id, platform, ok, remote_id, error, created_at) VALUES (?,?,?,?,?,?)",
+                      (r["id"], "render", 0, "", "剪辑时服务重启了，请重新生成", now_utc()))
+        c.execute("UPDATE posts SET status='failed' WHERE status='rendering'")
 
 
 # ---------- clients ----------
@@ -402,3 +421,46 @@ def post_text_by_remote(remote_id: str) -> str:
 def is_our_reply(comment_id: str) -> bool:
     with connect() as c:
         return c.execute("SELECT 1 FROM comments WHERE reply_id=? LIMIT 1", (comment_id,)).fetchone() is not None
+
+
+# ---------- 素材 ----------
+def add_asset(client_id: int, file: str, kind: str, width: int, height: int, duration: float) -> int:
+    with connect() as c:
+        cur = c.execute("INSERT INTO assets (client_id, file, kind, width, height, duration, created_at)"
+                        " VALUES (?,?,?,?,?,?,?)", (client_id, file, kind, width, height, duration, now_utc()))
+        return cur.lastrowid
+
+
+def list_assets(client_id: int):
+    with connect() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM assets WHERE client_id=? ORDER BY id DESC", (client_id,))]
+
+
+def get_assets(ids: list[int]):
+    if not ids:
+        return []
+    with connect() as c:
+        rows = c.execute(f"SELECT * FROM assets WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+    by_id = {r["id"]: dict(r) for r in rows}
+    return [by_id[i] for i in ids if i in by_id]
+
+
+def pick_assets(client_id: int, n: int):
+    """挑用得最少的素材，同样少的随机，然后打乱顺序。"""
+    with connect() as c:
+        rows = c.execute("SELECT * FROM assets WHERE client_id=? ORDER BY uses, RANDOM() LIMIT ?", (client_id, n))
+        items = [dict(r) for r in rows]
+    random.shuffle(items)
+    return items
+
+
+def mark_assets_used(ids: list[int]):
+    with connect() as c:
+        c.executemany("UPDATE assets SET uses=uses+1, last_used_at=? WHERE id=?", [(now_utc(), i) for i in ids])
+
+
+def delete_asset(asset_id: int):
+    with connect() as c:
+        r = c.execute("SELECT file FROM assets WHERE id=?", (asset_id,)).fetchone()
+        c.execute("DELETE FROM assets WHERE id=?", (asset_id,))
+        return r["file"] if r else None

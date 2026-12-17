@@ -3,17 +3,19 @@
 FastAPI + Jinja + SQLite，一个进程，没有前端构建步骤。
 
 ## 命令
-- 测试：`pytest -q`（所有外部接口都用 `httpx.MockTransport` 模拟，不需要网络）
+- 测试：`pytest -q`（所有外部接口都用 `httpx.MockTransport` 模拟，不需要网络；剪辑测试要 ffmpeg 和字体，见 CI）
 - 本地运行：`ADMIN_PASSWORD=dev AUTOPOST_NO_SCHEDULER=1 uvicorn app.main:app --reload`
-- 部署：`docker compose up -d --build`
+- 部署：推到 `main`，服务器上的 `deploy/update.sh` 自动更新（systemd 或 Docker）
 
 ## 结构
 | 文件 | 职责 |
 |---|---|
-| `app/main.py` | 所有路由。页面：`/` `/posts/{id}` `/inbox` `/inbox/{id}` `/comments` `/clients` `/clients/{id}` `/ai` |
+| `app/main.py` | 所有路由。页面：`/` `/posts/{id}` `/assets` `/inbox` `/inbox/{id}` `/comments` `/clients` `/clients/{id}` `/ai` |
 | `app/publisher.py` | 定时任务：取到点的帖子 → 逐平台发布 → 记录结果 |
 | `app/messenger.py` | Messenger webhook 事件 → AI 回复 / 人工接管 / 转人工；`feed` 变更转给 `comments.py` |
 | `app/comments.py` | 评论 → 公开回复 + 私信（Private Reply），私信记进收件箱 |
+| `app/studio.py` | 素材库 + 自动剪辑流程：挑素材 → AI 写字 → 后台剪辑 → 草稿（失败记在 results，platform = `render`） |
+| `app/media.py` | ffmpeg 剪竖屏视频、Pillow 画字幕；只处理文件，不碰数据库 |
 | `app/facebook.py` `app/tiktok.py` `app/ai.py` | 外部接口，只做 HTTP，不碰数据库 |
 | `app/db.py` | 唯一碰 SQLite 的地方；新字段写进 `CLIENT_MIGRATIONS` |
 | `app/http.py` | 所有 HTTP 都走 `http.client()`，测试替换 `http.TRANSPORT` |
@@ -26,6 +28,7 @@ FastAPI + Jinja + SQLite，一个进程，没有前端构建步骤。
 - `/webhooks/*` 和 `/static/*` 不需要登录，其余都要；webhook 必须校验 `X-Hub-Signature-256`。
 - 数据库里时间一律 UTC `YYYY-MM-DDTHH:MM:SSZ`；只在页面上按 `TIMEZONE` 显示。
 - AI 只能用店铺资料里的事实；回复必须是 `{"reply": ..., "handoff": ...}`；评论回复是 `{"reply", "dm", "handoff"}`，格式不对就不发。
+- 字幕必须能排 ລາວ/ไทย：按文字切换字体（`media._runs`），断行不拆开元音和声调符号。
 
 ## 界面原则
 - 不写标语、提示文字和次要标签；页面看不懂就改布局，不加说明。

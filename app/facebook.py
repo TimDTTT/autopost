@@ -1,5 +1,6 @@
 """Facebook 主页发帖（Graph API）。需要主页的 Page Access Token。"""
 import mimetypes
+import time
 from pathlib import Path
 
 from . import config, http
@@ -71,6 +72,44 @@ def post(page_id: str, token: str, text: str, images: list[Path], video: Path | 
             raise FacebookError("帖子没有文字也没有图片/视频")
         data = _check(c.post(f"{_base()}/{page_id}/feed", data={"access_token": token, "message": text}))
         return str(data.get("id", ""))
+
+
+# ---------- Reels ----------
+def post_reel(page_id: str, token: str, text: str, video: Path, wait: bool = True) -> str:
+    """发一条 Reels（竖屏 9:16，3 到 90 秒），返回视频 ID。"""
+    if not page_id or not token:
+        raise FacebookError("这个客户还没填写 Facebook 主页 ID 和 Token")
+    url = f"{_base()}/{page_id}/video_reels"
+    with http.client(timeout=600) as c:
+        start = _check(c.post(url, data={"access_token": token, "upload_phase": "start"}))
+        video_id = str(start["video_id"])
+        upload_url = start.get("upload_url") or f"https://rupload.facebook.com/video-upload/{config.FB_GRAPH_VERSION}/{video_id}"
+        size = video.stat().st_size
+        with video.open("rb") as f:
+            _check(c.post(upload_url, content=f.read(),
+                          headers={"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(size)}))
+        _check(c.post(url, data={"access_token": token, "upload_phase": "finish", "video_id": video_id,
+                                 "video_state": "PUBLISHED", "description": text}))
+        if wait:
+            _wait_reel(c, video_id, token)
+    return video_id
+
+
+def _wait_reel(c, video_id: str, token: str, tries: int = 18, delay: float = 10.0):
+    """等 Facebook 处理完；处理出错就报错，超时就算了（多半稍后会发出）。"""
+    for _ in range(tries):
+        data = _check(c.get(f"{_base()}/{video_id}", params={"fields": "status", "access_token": token}))
+        st = data.get("status") or {}
+        for phase in ("uploading_phase", "processing_phase", "publishing_phase"):
+            p = st.get(phase) or {}
+            if p.get("status") == "error":
+                err = (p.get("errors") or [{}])[0]
+                raise FacebookError(f"Reels {phase} 出错：{err.get('message') or p}")
+        if st.get("video_status") == "error":
+            raise FacebookError("Reels 处理失败")
+        if (st.get("publishing_phase") or {}).get("status") == "complete":
+            return
+        time.sleep(delay)
 
 
 # ---------- Messenger ----------

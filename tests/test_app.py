@@ -24,27 +24,44 @@ import hashlib  # noqa: E402
 import hmac  # noqa: E402
 import urllib.parse  # noqa: E402
 
-from app import ai, db, http, publisher, tiktok  # noqa: E402
+from app import ai, db, http, media, publisher, studio, tiktok  # noqa: E402
 from app import main as main_mod  # noqa: E402
 from app.main import app  # noqa: E402
 
 main_mod.kick = lambda: None  # 测试里手动调用 run_due，避免后台线程抢锁
+studio.start = lambda post_id, job: job()  # 剪辑同步执行
+media.SIZE = (270, 480)  # 测试里剪小视频，快一点
 
 AUTH = ("admin", "test-pass")
 calls: list[httpx.Request] = []
 fail_fb = {"on": False}
 sent_msgs: list[dict] = []
 comment_replies: list[tuple[str, str]] = []
+reel_calls: list[dict] = []
+reel_uploads: list[tuple] = []
 
 
 def handler(req: httpx.Request) -> httpx.Response:
     calls.append(req)
     url = str(req.url)
+    if "rupload.facebook.com" in url:
+        reel_uploads.append((req.headers.get("Authorization"), req.headers.get("file_size"), len(req.read())))
+        return httpx.Response(200, json={"success": True})
     if "graph" in url and "facebook.com" in url:
         if fail_fb["on"]:
             return httpx.Response(400, json={"error": {"message": "Invalid token", "code": 190}})
+        if req.method == "GET" and "fields=status" in url:
+            return httpx.Response(200, json={"status": {"video_status": "ready",
+                                  "publishing_phase": {"status": "complete"}}})
         if req.method == "GET":
             return httpx.Response(200, json={"name": "测试主页", "id": "123"})
+        if url.endswith("/video_reels"):
+            form = urllib.parse.parse_qs(req.read().decode())
+            reel_calls.append(form)
+            if form["upload_phase"] == ["start"]:
+                return httpx.Response(200, json={"video_id": "reel1",
+                                      "upload_url": "https://rupload.facebook.com/video-upload/v26.0/reel1"})
+            return httpx.Response(200, json={"success": True})
         if url.endswith("/photos"):
             body = req.read()
             if b'name="published"\r\n\r\nfalse' in body:
@@ -81,6 +98,9 @@ def handler(req: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"data": {"status": "PUBLISH_COMPLETE"}, "error": {"code": "ok"}})
     if "upload.tiktok.example" in url:
         return httpx.Response(201)
+    if "ai.example.com" in url and "短视频运营" in req.content.decode():
+        out = {"hook": "周末租 SUV\nເຊົ່າລົດ SUV", "caption": "周末出游就租八万里 #万象租车"}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(out, ensure_ascii=False)}}]})
     if "ai.example.com" in url and "帖子下面的评论" in req.content.decode():
         msgs = json.loads(req.content)["messages"]
         comment = msgs[-1]["content"]
@@ -204,7 +224,7 @@ def test_full_flow(tc):
     # 页面都能打开
     done_id = [x for x in db.list_posts() if x["status"] == "done"][0]["id"]
     for path in ["/", "/posts/new", f"/posts/{future['id']}", f"/posts/{future['id']}/edit", f"/posts/{done_id}",
-                 "/clients", f"/clients/{cid}", "/ai", "/inbox", "/comments", "/static/style.css"]:
+                 "/clients", f"/clients/{cid}", "/ai", "/inbox", "/comments", "/assets", "/static/style.css"]:
         assert tc.get(path).status_code == 200, path
 
 
@@ -419,3 +439,111 @@ def test_comments(tc, monkeypatch):
     page = tc.get("/comments").text
     assert "多少钱一天？" in page and "待人工" in page and "已回复" in page
     assert "AI 回复评论" in tc.get(f"/clients/{cid}").text  # 模板里的 ai_enabled 不受 monkeypatch 影响
+
+
+# ---------------- 素材库 + 自动剪辑 + Reels ----------------
+def _make_media(tmp):
+    import subprocess
+    files = {}
+    for name, args in {
+        "tall.jpg": ["-f", "lavfi", "-i", "smptebars=s=600x800", "-frames:v", "1"],
+        "wide.png": ["-f", "lavfi", "-i", "testsrc=s=800x450", "-frames:v", "1"],
+        "clip.mp4": ["-f", "lavfi", "-i", "testsrc2=s=360x640:d=3:r=25", "-c:v", "libx264", "-pix_fmt", "yuv420p"],
+        "song.mp3": ["-f", "lavfi", "-i", "sine=f=330:d=2"],
+    }.items():
+        subprocess.run(["ffmpeg", "-y", "-v", "error", *args, str(tmp / name)], check=True)
+        files[name] = (tmp / name).read_bytes()
+    return files
+
+
+def _newest():
+    return db.get_post(max(p["id"] for p in db.list_posts()))
+
+
+@pytest.mark.skipif(not media.available(), reason="没有 ffmpeg")
+def test_assets_video_reels(tc, tmp_path):
+    cid = db.list_clients()[0]["id"]
+    files = _make_media(tmp_path)
+    from app import config
+    before = {f.name for f in config.MEDIA_DIR.iterdir() if f.is_file()}
+
+    # 上传素材：登记尺寸、时长，生成缩略图；坏文件报错并删除
+    r = tc.post("/assets/upload", data={"client_id": cid}, files=[
+        ("files", ("tall.jpg", files["tall.jpg"], "image/jpeg")),
+        ("files", ("wide.png", files["wide.png"], "image/png")),
+        ("files", ("clip.mp4", files["clip.mp4"], "video/mp4")),
+        ("files", ("bad.jpg", b"not an image", "image/jpeg"))])
+    assert "已上传 3 个" in r.text
+    assets = db.list_assets(cid)
+    assert sorted(a["kind"] for a in assets) == ["image", "image", "video"]
+    clip = [a for a in assets if a["kind"] == "video"][0]
+    assert (clip["width"], clip["height"]) == (360, 640) and abs(clip["duration"] - 3) < 0.2
+    assert all((config.MEDIA_DIR / studio.thumb_name(a["file"])).exists() for a in assets)
+    new = {f.name for f in config.MEDIA_DIR.iterdir() if f.is_file()} - before
+    assert new == {a["file"] for a in assets}  # bad.jpg 被删了
+
+    tc.post("/music/upload", data={"client_id": cid}, files=[("files", ("my song.mp3", files["song.mp3"], "audio/mpeg"))])
+    assert studio.list_music() and "my song" in tc.get(f"/assets?client_id={cid}").text
+
+    # 自动挑素材剪视频 -> 草稿：竖屏 mp4，文案来自 AI，素材记一次使用
+    r = tc.post("/assets/video", data={"client_id": cid})
+    assert "剪辑中" in r.text
+    post = _newest()
+    assert post["status"] == "draft", db.results_for(post["id"])
+    assert post["text"].startswith("周末出游") and post["platforms"] == ["facebook_reel", "tiktok"]
+    video = config.MEDIA_DIR / post["media"][0]
+    info = media.probe(video)
+    assert (info["width"], info["height"]) == (270, 480) and 3 <= info["duration"] <= 16
+    assert all(a["uses"] == 1 for a in db.list_assets(cid))
+
+    # 只选一张图 -> 也能剪（至少 3 秒）
+    one = [a for a in db.list_assets(cid) if a["file"].endswith(".jpg")][0]
+    tc.post("/assets/video", data={"client_id": cid, "asset_ids": [one["id"]]})
+    p2 = _newest()
+    assert p2["status"] == "draft" and media.probe(config.MEDIA_DIR / p2["media"][0])["duration"] >= 3
+
+    # 发 FB Reels：start -> 上传 -> finish（带文案）
+    r = tc.post(f"/posts/{post['id']}", data={"client_id": cid, "text": post["text"], "platforms": ["facebook_reel"],
+                                              "action": "now", "keep_media": post["media"]})
+    publisher.run_due()
+    p = db.get_post(post["id"])
+    assert p["status"] == "done", db.results_for(post["id"])
+    assert [c["upload_phase"][0] for c in reel_calls[-2:]] == ["start", "finish"]
+    assert reel_calls[-1]["description"] == [post["text"]] and reel_calls[-1]["video_state"] == ["PUBLISHED"]
+    assert reel_uploads[-1] == ("OAuth tok", str(video.stat().st_size), video.stat().st_size)
+
+    # Reels 只能发一个视频；不能和普通 Facebook 同时选
+    r = tc.post("/posts", data={"client_id": cid, "text": "x", "platforms": ["facebook_reel"], "action": "now"},
+                files=[("files", ("a.jpg", files["tall.jpg"], "image/jpeg"))])
+    assert "FB Reels 只能发一个竖屏视频" in r.text
+    r = tc.post("/posts", data={"client_id": cid, "text": "x", "platforms": ["facebook", "facebook_reel"],
+                                "action": "draft"})
+    assert "选一个" in r.text
+
+    # 剪辑失败 -> 帖子失败并记下原因，不能“重试”
+    orig = media.make_reel
+    media.make_reel = lambda *a, **k: (_ for _ in ()).throw(media.MediaError("坏了"))
+    try:
+        tc.post("/assets/video", data={"client_id": cid})
+    finally:
+        media.make_reel = orig
+    bad = _newest()
+    assert bad["status"] == "failed" and db.results_for(bad["id"])[0]["platform"] == "render"
+    assert "剪辑失败" in tc.post(f"/posts/{bad['id']}/retry").text
+    assert "坏了" in tc.get("/").text and tc.get(f"/posts/{bad['id']}").status_code == 200
+
+    # 删除素材连同文件和缩略图
+    tc.post(f"/assets/{one['id']}/delete", data={"client_id": cid})
+    assert not (config.MEDIA_DIR / one["file"]).exists()
+    assert not (config.MEDIA_DIR / studio.thumb_name(one["file"])).exists()
+
+
+def test_text_layout():
+    if not media.fonts_ready():
+        pytest.skip("没有字体")
+    lines = media.wrap("ເຊົ່າລົດ SUV ລາຄາພິເສດທ້າຍອາທິດນີ້ ສຳລັບລູກຄ້າໃໝ່", 60, 500)
+    assert len(lines) > 1
+    # 断行不会把元音/声调符号和前面的字母拆开
+    import unicodedata
+    assert not any(unicodedata.category(line[0]).startswith("M") for line in lines)
+    assert "".join(lines).replace(" ", "") == "ເຊົ່າລົດ SUV ລາຄາພິເສດທ້າຍອາທິດນີ້ ສຳລັບລູກຄ້າໃໝ່".replace(" ", "")

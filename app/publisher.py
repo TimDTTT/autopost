@@ -8,7 +8,7 @@ log = logging.getLogger("autopost")
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
-PLATFORMS = {"facebook": "Facebook", "tiktok": "TikTok"}
+PLATFORMS = {"facebook": "Facebook", "facebook_reel": "FB Reels", "tiktok": "TikTok"}
 
 _lock = threading.Lock()
 
@@ -32,6 +32,10 @@ def _publish_one(platform: str, client: dict, post: dict) -> str:
     images, video = split_media(post["media"])
     if platform == "facebook":
         return facebook.post(client["fb_page_id"], client["fb_page_token"], post["text"], images, video)
+    if platform == "facebook_reel":
+        if not video or images:
+            raise facebook.FacebookError("Reels 只能发一个视频")
+        return facebook.post_reel(client["fb_page_id"], client["fb_page_token"], post["text"], video)
     if platform == "tiktok":
         urls = []
         if images and not video:

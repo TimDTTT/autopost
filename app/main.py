@@ -1,7 +1,7 @@
 """网页后台 + 定时任务 + Messenger webhook。
 
 启动：uvicorn app.main:app --host 0.0.0.0 --port 8000
-页面：/ 帖子  /posts/{id} 单条帖子  /inbox 收件箱  /comments 评论  /clients 店铺  /ai AI 生成
+页面：/ 帖子  /posts/{id} 单条帖子  /assets 素材  /inbox 收件箱  /comments 评论  /clients 店铺  /ai AI 生成
 """
 import json
 import logging
@@ -21,7 +21,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, comments, config, db, facebook, messenger, publisher, tiktok
+from . import ai, comments, config, db, facebook, media, messenger, publisher, studio, tiktok
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("autopost")
@@ -69,8 +69,9 @@ app = FastAPI(title="AutoPost", lifespan=lifespan, dependencies=[Depends(require
 app.mount("/media", StaticFiles(directory=str(config.MEDIA_DIR)), name="media")
 app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
-STATUS_LABEL = {"draft": "草稿", "scheduled": "待发布", "posting": "发布中",
+STATUS_LABEL = {"draft": "草稿", "rendering": "剪辑中", "scheduled": "待发布", "posting": "发布中",
                 "done": "已发布", "partial": "部分失败", "failed": "失败"}
+RESULT_LABEL = {**publisher.PLATFORMS, "render": "剪辑"}
 
 
 # ---------------------------------------------------------------- helpers
@@ -124,6 +125,7 @@ templates.env.globals.update(
     STATUS_LABEL=STATUS_LABEL, PLATFORMS=publisher.PLATFORMS, local_input=local_input, is_video=is_video,
     ai_enabled=ai.enabled, needs_human_count=db.count_needs_human, is_paused=messenger.is_paused,
     messenger_ready=messenger_ready, tiktok_ready=tiktok_ready, COMMENT_LABEL=comments.STATUS_LABEL,
+    RESULT_LABEL=RESULT_LABEL, thumb_name=studio.thumb_name,
 )
 
 
@@ -219,11 +221,15 @@ async def _save_post(post_id: int | None, client_id: int, text: str, platforms: 
     new_media = await save_uploads(files)
     media = [m for m in keep_media if (config.MEDIA_DIR / m).exists()] + new_media
     validate_media(media)
+    if "facebook" in platforms and "facebook_reel" in platforms:
+        raise ValueError("Facebook 和 FB Reels 选一个")
     if action != "draft":
         if not platforms:
             raise ValueError("请选择 Facebook 或 TikTok")
         if "tiktok" in platforms and not media:
             raise ValueError("TikTok 必须有视频或图片")
+        if "facebook_reel" in platforms and not (len(media) == 1 and is_video(media[0])):
+            raise ValueError("FB Reels 只能发一个竖屏视频")
 
     status = "draft" if action == "draft" else "scheduled"
     if action == "now":
@@ -261,8 +267,8 @@ async def update_post(post_id: int, client_id: int = Form(...), text: str = Form
     post = db.get_post(post_id)
     if not post:
         raise HTTPException(404)
-    if post["status"] in ("posting", "done"):
-        return redirect(f"/posts/{post_id}", err="已发布的帖子不能修改")
+    if post["status"] in ("posting", "done", "rendering"):
+        return redirect(f"/posts/{post_id}", err="这条帖子现在不能修改")
     keep = [m for m in keep_media if m in post["media"]]
     try:
         status = await _save_post(post_id, client_id, text, platforms, scheduled_at, action, files, keep)
@@ -276,6 +282,8 @@ def retry_post(post_id: int):
     post = db.get_post(post_id)
     if not post or post["status"] not in ("failed", "partial"):
         return redirect(f"/posts/{post_id}", err="只有失败的帖子可以重试")
+    if any(r["platform"] == "render" for r in db.results_for(post_id)):
+        return redirect(f"/posts/{post_id}", err="剪辑失败的帖子请重新生成视频")
     db.update_post(post_id, status="scheduled", scheduled_at=db.now_utc())
     kick()
     return redirect("/", msg="重试中")
@@ -288,6 +296,80 @@ def remove_post(post_id: int):
         return redirect(f"/posts/{post_id}", err="正在发布，稍后再删")
     db.delete_post(post_id)
     return redirect("/", msg="已删除")
+
+
+# ---------------------------------------------------------------- 素材库 + 自动剪辑
+@app.get("/assets", response_class=HTMLResponse)
+def assets_page(request: Request, client_id: int | None = None):
+    clients = db.list_clients()
+    if not clients:
+        return redirect("/clients", err="先添加一个店铺")
+    client_id = client_id if any(c["id"] == client_id for c in clients) else clients[0]["id"]
+    return render(request, "assets.html", clients=clients, client_id=client_id, assets=db.list_assets(client_id),
+                  music=studio.list_music(), ffmpeg_ok=media.available(), fonts_ok=media.fonts_ready(),
+                  shaping_ok=media.shaping_ok())
+
+
+@app.post("/assets/upload")
+async def assets_upload(client_id: int = Form(...), files: list[UploadFile] = File([])):
+    back = f"/assets?client_id={client_id}"
+    if not db.get_client(client_id):
+        raise HTTPException(404)
+    try:
+        names = await save_uploads(files)
+    except ValueError as e:
+        return redirect(back, err=str(e))
+    errors = []
+    for name in names:
+        try:
+            studio.add_asset(client_id, name)
+        except ValueError as e:
+            errors.append(str(e))
+    ok = len(names) - len(errors)
+    if errors:
+        return redirect(back, err=f"已上传 {ok} 个；" + "；".join(errors)[:300])
+    return redirect(back, msg=f"已上传 {ok} 个" if ok else "")
+
+
+@app.post("/assets/{asset_id}/delete")
+def assets_delete(asset_id: int, client_id: int = Form(...)):
+    studio.delete_asset(asset_id)
+    return redirect(f"/assets?client_id={client_id}", msg="已删除")
+
+
+@app.post("/assets/video")
+def assets_video(client_id: int = Form(...), asset_ids: list[int] = Form([]), topic: str = Form("")):
+    try:
+        studio.create_video(client_id, asset_ids or None, topic.strip())
+    except ValueError as e:
+        return redirect(f"/assets?client_id={client_id}", err=str(e))
+    return redirect(f"/?client_id={client_id}", msg="剪辑中")
+
+
+@app.post("/music/upload")
+async def music_upload(client_id: int = Form(0), files: list[UploadFile] = File([])):
+    back = f"/assets?client_id={client_id}" if client_id else "/assets"
+    count = 0
+    for f in files or []:
+        if not f or not f.filename:
+            continue
+        ext = Path(f.filename).suffix.lower()
+        if ext not in studio.MUSIC_EXT:
+            return redirect(back, err=f"不支持的音乐格式：{f.filename}")
+        safe = "".join(ch for ch in Path(f.filename).stem if ch.isalnum() or ch in " -_")[:60].strip() or "track"
+        dest = studio.music_dir() / f"{safe}-{uuid.uuid4().hex[:6]}{ext}"
+        with dest.open("wb") as out:
+            while chunk := await f.read(1024 * 1024):
+                out.write(chunk)
+        count += 1
+    return redirect(back, msg=f"已上传 {count} 首" if count else "")
+
+
+@app.post("/music/delete")
+def music_delete(name: str = Form(...), client_id: int = Form(0)):
+    if name in studio.list_music():  # 只删列表里有的，防止路径穿越
+        (studio.music_dir() / name).unlink(missing_ok=True)
+    return redirect(f"/assets?client_id={client_id}" if client_id else "/assets", msg="已删除")
 
 
 # ---------------------------------------------------------------- AI 生成

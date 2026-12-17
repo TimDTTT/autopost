@@ -5,6 +5,7 @@
 - **帖子**：文字、多图或视频，定时发到 Facebook / TikTok；失败可重试，成功的平台不会重发
 - **收件箱**：客户消息由 AI 用客户的语言回复；店主亲自回复后 AI 让开；答不了的转“待人工”
 - **评论**：帖子下的评论自动公开回复，问价格的自动私信；客户回私信后由收件箱的 AI 接着聊
+- **素材 + 自动剪辑**：每家店一个素材库，一键剪成带字幕和音乐的竖屏短视频，发 FB Reels 和 TikTok
 - **店铺**：每家店一个主页、一个 TikTok 账号、一份资料（AI 只用这份资料）
 - 数据都在 `data/`（SQLite + 上传的图片视频），后台有密码
 
@@ -150,7 +151,32 @@ sleep 5 && curl -fsS -o /dev/null http://127.0.0.1:3900/static/style.css && echo
 
 ---
 
-## 五、配置 AI 生成（可选）
+## 五、素材库和自动剪辑
+
+### 1. 服务器装一次（剪辑和字幕要用）
+```bash
+sudo apt install -y ffmpeg fonts-noto-cjk fonts-noto-core libraqm0
+sudo systemctl restart autopost
+```
+`ffmpeg` 剪辑视频；字体负责中文、ລາວ、ไทย；`libraqm0` 让 ລາວ/ไทย 的元音和声调正确叠在字母上。缺哪样，**素材** 页右上角会显示出来。
+
+### 2. 使用
+1. **素材** → 选店铺 → 上传这家店的照片和视频（手机拍的就行，越多越好，竖着拍最好）。
+2. 点 **生成视频**：没选素材就自动挑用得最少的几个；也可以先点选想用的素材。大约 1 分钟后，帖子列表里多一条草稿：
+   - 竖屏 1080×1920、15 秒左右：照片慢慢平移，视频截取精彩的几秒，横拍的素材放中间、背景模糊
+   - 配了 AI 时，AI 写视频上的大字（每种语言一行）和发布文案
+   - 音乐：从 **素材** 页下面的音乐里随机选一首；没有音乐就是静音
+3. 打开草稿检查，点“定时发布”或“立即发布”。默认发 **FB Reels** 和 **TikTok**。
+
+**音乐要用可以商用的**，例如 Pixabay Music、YouTube 音频库里标明可商用的曲子。不要用流行歌，平台会静音或下架。
+TikTok 上想用热门音乐，可以在 App 里发布前自己换。
+
+### 3. FB Reels
+帖子平台选 **FB Reels**：只能发一个竖屏视频（3 到 90 秒）。Reels 的自然流量通常比普通帖子大很多。权限和普通发帖一样，不用额外申请。
+
+---
+
+## 六、配置 AI 生成（可选）
 
 `.env` 里填任何 OpenAI 兼容接口的 `AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL`（例子见 `.env.example`），重启即可。
 
@@ -159,7 +185,7 @@ sleep 5 && curl -fsS -o /dev/null http://127.0.0.1:3900/static/style.css && echo
 
 ---
 
-## 六、日常使用
+## 七、日常使用
 
 1. **店铺**：输入名称添加，再点进去填介绍、语言（默认“中文, ລາວ”），绑定 Facebook 和 TikTok。
 2. **新帖**：选店铺和平台 → 写内容 → 添加图片（最多 10 张）或 1 个视频。
@@ -171,7 +197,7 @@ sleep 5 && curl -fsS -o /dev/null http://127.0.0.1:3900/static/style.css && echo
 
 ---
 
-## 七、常见问题
+## 八、常见问题
 
 | 现象 | 原因 / 解决 |
 |---|---|
@@ -184,12 +210,15 @@ sleep 5 && curl -fsS -o /dev/null http://127.0.0.1:3900/static/style.css && echo
 | 收不到客户消息 | 打开自动回复后没点保存（保存时才会订阅）；token 缺 `pages_messaging`；应用还在开发模式（只收得到应用成员的消息） |
 | 评论没有自动回复 | 店铺没打开评论回复或打开后没保存；Meta 后台主页 Webhook 没订阅 `feed`；token 缺 `pages_manage_engagement`；应用在开发模式（只收得到应用成员的评论） |
 | 评论里显示“私信失败” | token 缺 `pages_messaging`；评论超过 7 天；这条评论已经私信过 |
+| 素材页显示“没有 ffmpeg / 缺字体 / 缺 libraqm” | 按第五节第 1 步装上，再重启服务 |
+| 帖子显示“剪辑：…”失败 | 看错误原因；常见是素材文件损坏或服务器磁盘满了。删掉坏素材，重新点“生成视频” |
+| FB Reels 发布失败 | 视频不是竖屏、短于 3 秒或长于 90 秒；用“生成视频”剪出来的都符合要求 |
 | 收到消息但 AI 不回 | 店铺没打开“AI 自动回复”；对话处于“待人工/暂停”；AI 没配置且没填备用回复 |
 | 帖子状态卡在“失败”，错误写“interrupted” | 发布过程中服务被重启。看平台上是否已经发出，再决定要不要重试 |
 
 ---
 
-## 八、开发 / 测试
+## 九、开发 / 测试
 
 ```bash
 pip install -r requirements.txt pytest
@@ -202,6 +231,8 @@ ADMIN_PASSWORD=test uvicorn app.main:app --reload
 app/main.py        网页路由 + 定时任务 + Webhook
 app/messenger.py   Messenger 自动回复、人工接管、转人工
 app/comments.py    评论自动回复 + 私信
+app/studio.py      素材库、自动剪辑流程
+app/media.py       ffmpeg 剪辑、字幕排版
 app/publisher.py   到点发帖、记录结果、重试逻辑
 app/facebook.py    Facebook Graph API
 app/tiktok.py      TikTok 登录授权 + Content Posting API
