@@ -18,12 +18,18 @@ log() { echo "$(date '+%F %T') $*"; }
 exec 9>/tmp/autopost-update.lock
 flock -n 9 || exit 0                       # 上一次还没跑完
 
-# git 和 pip 用代码目录的主人来跑（例如 autopost 用户），文件归属不变，也避免 git 的 dubious ownership；
+# git 用代码目录的主人来跑（例如 autopost 用户），文件归属不变，也避免 git 的 dubious ownership；
 # 只有重启服务用 root
 OWNER=$(stat -c %U .)
 OWNER_HOME=$(getent passwd "$OWNER" | cut -d: -f6)
 if [ "$(id -un)" != "$OWNER" ]; then AS=(runuser -u "$OWNER" --); else AS=(); fi
 as_owner() { "${AS[@]}" env HOME="$OWNER_HOME" "$@"; }
+# pip 用 Python 环境（venv）的主人来跑：venv 可能和代码目录不是同一个主人（例如 root 建的）
+as_venv_owner() {
+  local u; u=$(stat -c %U "$BIN/..")
+  if [ "$(id -un)" = "$u" ]; then env HOME="$(getent passwd "$u" | cut -d: -f6)" "$@"
+  else runuser -u "$u" -- env HOME="$(getent passwd "$u" | cut -d: -f6)" "$@"; fi
+}
 git() { as_owner git "$@"; }
 
 # ---------- 运行方式 ----------
@@ -44,7 +50,9 @@ install_deps() {                           # requirements.txt 变了才装依赖
   [ "$MODE" = systemd ] || return 0
   git diff --quiet "$1" "$2" -- requirements.txt && return 0
   if [ -x "$BIN/pip" ]; then
-    as_owner "$BIN/pip" install -q --no-cache-dir -r requirements.txt || { log "安装依赖失败"; return 1; }
+    as_venv_owner "$BIN/pip" install -q --no-cache-dir -r requirements.txt || {
+      log "安装依赖失败（用户 $(stat -c %U "$BIN/..")）。venv 里的文件主人不一致时，统一一下：sudo chown -R $(stat -c %U "$BIN/.."): $(dirname "$BIN")"
+      return 1; }
   else
     log "requirements.txt 变了，但 $BIN 里没有 pip，请手动安装依赖"
   fi
