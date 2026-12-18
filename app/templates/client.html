@@ -19,6 +19,7 @@
     <label class="field"><span>语言</span><input type="text" name="languages" value="{{ client.languages }}"></label>
     <label class="field"><span>语气</span><input type="text" name="tone" value="{{ client.tone }}"></label>
   </div>
+  <label class="field"><span>文案要求</span><textarea name="style_notes" rows="3">{{ client.style_notes or '' }}</textarea></label>
 
   <h2 class="conn">Facebook {{ conn(client.fb_status, client.fb_page_name, client.fb_checked_at) }}</h2>
   {% if client.fb_status == 'error' %}<div class="error">{{ client.fb_error }}</div>{% endif %}

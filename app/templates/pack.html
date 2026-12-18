@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}文案{% endblock %}
+{% block content %}
+{% if pack.status == 'working' %}<meta http-equiv="refresh" content="4">{% endif %}
+<div class="head">
+  <a class="quiet btn" href="/workshop?client_id={{ pack.client_id }}" aria-label="返回">←</a>
+  <h1>{{ client.name }}</h1>
+  <span class="status s-pack-{{ pack.status }}">{{ PACK_LABEL[pack.status] }}</span>
+  {% if pack.status == 'done' and assets and not pack.vision %}<span class="status s-partial">模型没看图</span>{% endif %}
+  <form class="inline" method="post" action="/workshop/{{ pack.id }}/delete" onsubmit="return confirm('删除？')">
+    <button class="quiet danger">删除</button></form>
+</div>
+
+{% if assets %}
+<div class="pack-thumbs big">
+  {% for a in assets %}<a href="/media/{{ a.file }}" target="_blank"><img src="/media/{{ thumb_name(a.file) }}" alt=""></a>{% endfor %}
+</div>
+{% endif %}
+{% if pack.note %}<p class="note">{{ pack.note }}</p>{% endif %}
+{% if pack.status == 'failed' %}<div class="error">{{ pack.error }}</div>{% endif %}
+
+{% set r = pack.result %}
+{% if r and pack.status != 'working' %}
+{% if r.understanding %}<p class="seen">{{ r.understanding }}</p>{% endif %}
+{% for m in r.missing %}<div class="missing">待补充：{{ m }}</div>{% endfor %}
+{% for m in r.problems or [] %}<div class="error">{{ m }}</div>{% endfor %}
+
+<h2>Facebook</h2>
+{% for v in r.facebook %}
+<form class="version" method="post" action="/workshop/{{ pack.id }}/draft">
+  <input type="hidden" name="platform" value="facebook">
+  <div class="vhead"><span>{{ v.angle or '版本 %d' % loop.index }}</span>
+    <button type="button" class="quiet copy">复制</button><button class="quiet">存为草稿</button></div>
+  <textarea name="text" rows="{{ [v.text.count('\n') + 3, 14]|min }}" aria-label="Facebook 文案 {{ loop.index }}">{{ v.text }}</textarea>
+</form>
+{% endfor %}
+
+{% set t = r.tiktok %}
+<h2>TikTok</h2>
+<div class="tt">
+  <div class="label">开头</div>
+  <ol class="hooks">{% for h in t.hooks %}<li>{{ h }}</li>{% endfor %}</ol>
+  {% if t.overlay %}<div class="label">画面字</div>
+  <ol class="hooks">{% for h in t.overlay %}<li>{{ h }}</li>{% endfor %}</ol>{% endif %}
+  {% if t.script %}<div class="label">脚本</div>
+  <table class="script">
+    {% for s in t.script %}<tr><td class="t">{{ s.time }}</td><td>{{ s.shot }}</td><td>{{ s.say }}</td></tr>{% endfor %}
+  </table>{% endif %}
+  {% if t.music %}<div class="label">音乐</div><p>{{ t.music }}</p>{% endif %}
+</div>
+<form class="version" method="post" action="/workshop/{{ pack.id }}/draft">
+  <input type="hidden" name="platform" value="tiktok">
+  <div class="vhead"><span>发布文案</span>
+    <button type="button" class="quiet copy">复制</button><button class="quiet">存为草稿</button></div>
+  <textarea name="text" rows="4" aria-label="TikTok 文案">{{ t.caption }}{{ '\n\n' ~ t.hashtags if t.hashtags }}</textarea>
+</form>
+{% endif %}
+
+{% if pack.status != 'working' %}
+<form class="redo" method="post" action="/workshop/{{ pack.id }}/redo">
+  <h2>重写</h2>
+  <textarea name="feedback" rows="2" aria-label="修改意见">{{ pack.feedback }}</textarea>
+  <div class="bar">
+    <label class="chip"><input type="checkbox" name="remember" value="1">记住</label>
+    <button class="primary">重写</button>
+  </div>
+</form>
+{% endif %}
+
+<script>
+document.querySelectorAll('.copy').forEach(b => b.addEventListener('click', async () => {
+  const t = b.closest('form').querySelector('textarea');
+  try { await navigator.clipboard.writeText(t.value); } catch (e) { t.select(); document.execCommand('copy'); }
+  b.textContent = '已复制'; setTimeout(() => b.textContent = '复制', 1500);
+}));
+</script>
+{% endblock %}

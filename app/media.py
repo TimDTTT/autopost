@@ -3,6 +3,7 @@
 服务器需要：sudo apt install -y ffmpeg fonts-noto-cjk fonts-noto-core libraqm0
 （ffmpeg 剪辑；字体：中文、ລາວ、ไทย；libraqm 让 ລາວ/ไทย 的元音和声调正确叠放）
 """
+import io
 import json
 import logging
 import random
@@ -96,6 +97,33 @@ def thumbnail(src: Path, dest: Path, kind: str):
         except MediaError:
             continue
     raise MediaError("无法生成视频缩略图")
+
+
+def ai_image(path: Path, side: int = 1024) -> bytes:
+    """给 AI 看的 JPEG：转正、缩到最长边 side。"""
+    try:
+        with Image.open(path) as im:
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            im.thumbnail((side, side))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=80)
+            return buf.getvalue()
+    except (OSError, ValueError) as e:
+        raise MediaError(f"图片打不开：{e}")
+
+
+def ai_frames(path: Path, duration: float, n: int = 3, side: int = 1024) -> list[bytes]:
+    """视频均匀截 n 帧给 AI 看。"""
+    out = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for i in range(n):
+            t = duration * (i + 0.5) / n if duration > 0 else 0
+            dest = Path(tmp) / f"{i}.jpg"
+            _run(["ffmpeg", "-y", "-v", "error", "-ss", f"{t:.2f}", "-i", str(path), "-frames:v", "1",
+                  "-vf", f"scale={side}:{side}:force_original_aspect_ratio=decrease", str(dest)], 60)
+            if dest.exists():
+                out.append(dest.read_bytes())
+    return out
 
 
 # ---------------------------------------------------------------- 字幕

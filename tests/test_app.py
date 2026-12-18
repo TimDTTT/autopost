@@ -24,12 +24,13 @@ import hashlib  # noqa: E402
 import hmac  # noqa: E402
 import urllib.parse  # noqa: E402
 
-from app import ai, db, http, media, publisher, studio, tiktok  # noqa: E402
+from app import ai, db, http, media, publisher, studio, tiktok, workshop  # noqa: E402
 from app import main as main_mod  # noqa: E402
 from app.main import app  # noqa: E402
 
 main_mod.kick = lambda: None  # 测试里手动调用 run_due，避免后台线程抢锁
 studio.start = lambda post_id, job: job()  # 剪辑同步执行
+workshop.start = lambda pack_id, job: job()  # 内容工坊同步执行
 media.SIZE = (270, 480)  # 测试里剪小视频，快一点
 
 AUTH = ("admin", "test-pass")
@@ -39,6 +40,17 @@ sent_msgs: list[dict] = []
 comment_replies: list[tuple[str, str]] = []
 reel_calls: list[dict] = []
 reel_uploads: list[tuple] = []
+pack_asks: list[dict] = []
+pack_mode = {"vision": True, "garbage": False}
+PACK_OUT = {
+    "understanding": "图里是一杯芒果冰沙，价格表写着 25,000 kip",
+    "missing": ["活动截止日期"],
+    "facebook": [{"angle": "讲产品", "text": "这杯芒果冰沙太顶了\nເຢັນສະບາຍ #万象美食"},
+                 {"angle": "讲优惠", "text": "周末买一送一【待补充：截止日期】"}],
+    "tiktok": {"hooks": ["万象最解暑的一杯", "25,000 kip 能喝到这个？", "老板疯了"],
+               "overlay": ["芒果现切", "买一送一"], "caption": "这杯真的解暑", "hashtags": "#vientiane #laos #芒果",
+               "script": [{"time": "0-2s", "shot": "冰沙特写", "say": "万象最解暑的一杯"}], "music": "轻快"},
+}
 
 
 def handler(req: httpx.Request) -> httpx.Response:
@@ -98,6 +110,14 @@ def handler(req: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"data": {"status": "PUBLISH_COMPLETE"}, "error": {"code": "ok"}})
     if "upload.tiktok.example" in url:
         return httpx.Response(201)
+    if "ai.example.com" in url and "前 2 秒决定一切" in req.content.decode():
+        body = json.loads(req.content)
+        content = body["messages"][0]["content"]
+        pack_asks.append(body)
+        if isinstance(content, list) and not pack_mode["vision"]:
+            return httpx.Response(400, json={"error": {"message": "model does not support image input"}})
+        out = "我看不懂" if pack_mode["garbage"] else "```json\n" + json.dumps(PACK_OUT, ensure_ascii=False) + "\n```"
+        return httpx.Response(200, json={"choices": [{"message": {"content": out}}]})
     if "ai.example.com" in url and "短视频运营" in req.content.decode():
         out = {"hook": "周末租 SUV\nເຊົ່າລົດ SUV", "caption": "周末出游就租八万里 #万象租车"}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(out, ensure_ascii=False)}}]})
@@ -235,7 +255,7 @@ def test_full_flow(tc):
     # 页面都能打开
     done_id = [x for x in db.list_posts() if x["status"] == "done"][0]["id"]
     for path in ["/", "/posts/new", f"/posts/{future['id']}", f"/posts/{future['id']}/edit", f"/posts/{done_id}",
-                 "/clients", f"/clients/{cid}", "/ai", "/inbox", "/comments", "/assets", "/static/style.css"]:
+                 "/clients", f"/clients/{cid}", "/ai", "/inbox", "/comments", "/assets", "/workshop", "/static/style.css"]:
         assert tc.get(path).status_code == 200, path
 
 
@@ -669,3 +689,82 @@ def test_autopilot(tc, tmp_path):
     tc.post(f"/clients/{cid}", data={"name": "自动店", "fb_page_id": "123", "auto_times": "11:45, 19:30"})
     assert autopilot.plan(db.get_client(cid), datetime(2026, 3, 5, 3, 0, tzinfo=timezone.utc)) == 0
     tc.post(f"/clients/{cid}/delete")
+
+
+def test_workshop(tc, tmp_path):
+    from PIL import Image
+    cid = db.save_client({"name": "冰沙店", "description": "芒果冰沙 25,000 kip", "languages": "中文, ລາວ"})
+    img = tmp_path / "shot.jpg"
+    Image.new("RGB", (2000, 1500), "orange").save(img)
+
+    # 上传截图 + 说明 → AI 看到图片，两个平台的内容都有；图片进素材库
+    pack_asks.clear()
+    r = tc.post("/workshop", data={"client_id": cid, "note": "周末买一送一"},
+                files=[("files", ("shot.jpg", img.read_bytes(), "image/jpeg"))])
+    assert r.status_code == 200 and "/workshop/" in str(r.url)
+    pack = db.list_packs(cid)[0]
+    assert pack["status"] == "done" and pack["vision"] == 1 and len(pack["asset_ids"]) == 1
+    assert db.count_assets(cid) == 1
+    parts = pack_asks[0]["messages"][0]["content"]
+    assert parts[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert "周末买一送一" in parts[0]["text"] and "1 张照片/截图" in parts[0]["text"]
+    page = tc.get(f"/workshop/{pack['id']}").text
+    for s in ["这杯芒果冰沙太顶了", "讲优惠", "老板疯了", "冰沙特写", "#vientiane", "活动截止日期"]:
+        assert s in page
+    assert "模型没看图" not in page
+    assert "周末买一送一" in tc.get(f"/workshop?client_id={cid}").text
+
+    # 存为草稿：FB 带图片，用改过的文字；TikTok 有图就放图
+    r = tc.post(f"/workshop/{pack['id']}/draft", data={"platform": "facebook", "text": "改过的文案"})
+    post = _newest()
+    assert post["status"] == "draft" and post["platforms"] == ["facebook"] and post["text"] == "改过的文案"
+    assert post["media"] == [db.get_assets(pack["asset_ids"])[0]["file"]] and post["source"] == "workshop"
+    tc.post(f"/workshop/{pack['id']}/draft", data={"platform": "tiktok", "text": workshop.tiktok_text(PACK_OUT["tiktok"])})
+    assert _newest()["platforms"] == ["tiktok"] and "#laos" in _newest()["text"]
+
+    # 重写：意见和上一版都交给 AI；勾“记住”存进店铺的文案要求，以后的提示词都带上
+    pack_asks.clear()
+    r = tc.post(f"/workshop/{pack['id']}/redo", data={"feedback": "少用感叹号", "remember": "1"})
+    assert "已记住" in r.text
+    prompt = pack_asks[0]["messages"][0]["content"][0]["text"]
+    assert "少用感叹号" in prompt and "上一版" in prompt and "这杯芒果冰沙太顶了" in prompt
+    assert db.get_client(cid)["style_notes"] == "少用感叹号"
+    tc.post(f"/workshop/{pack['id']}/redo", data={"feedback": "少用感叹号", "remember": "1"})
+    assert db.get_client(cid)["style_notes"] == "少用感叹号"  # 不重复记
+    assert "少用感叹号" in tc.get(f"/clients/{cid}").text
+
+    # 模型不支持图片：自动只用文字再试一次，页面标出来
+    pack_mode["vision"] = False
+    pack_asks.clear()
+    r = tc.post("/workshop", data={"client_id": cid, "asset_ids": pack["asset_ids"], "note": "再写一版"})
+    p2 = db.list_packs(cid)[0]
+    assert p2["status"] == "done" and p2["vision"] == 0 and len(pack_asks) == 2
+    assert isinstance(pack_asks[1]["messages"][0]["content"], str)
+    assert "模型没看图" in r.text
+    pack_mode["vision"] = True
+
+    # AI 胡说：失败并写明原因；什么都没给不让生成
+    pack_mode["garbage"] = True
+    r = tc.post("/workshop", data={"client_id": cid, "note": "试试"})
+    p3 = db.list_packs(cid)[0]
+    assert p3["status"] == "failed" and "不是 JSON" in p3["error"] and "不是 JSON" in r.text
+    pack_mode["garbage"] = False
+    r = tc.post("/workshop", data={"client_id": cid, "note": " "})
+    assert "给点素材" in r.text
+
+    # 删除
+    tc.post(f"/workshop/{p3['id']}/delete")
+    assert db.get_pack(p3["id"]) is None
+
+
+@pytest.mark.skipif(not media.available(), reason="没有 ffmpeg")
+def test_workshop_video_frames(tmp_path):
+    files = _make_media(tmp_path)
+    frames = media.ai_frames(tmp_path / "clip.mp4", 3.0, 3)
+    assert len(frames) == 3 and all(f[:2] == b"\xff\xd8" for f in frames)
+    video = {"kind": "video", "file": str(tmp_path / "clip.mp4"), "duration": 3.0}
+    photo = {"kind": "image", "file": str(tmp_path / "tall.jpg"), "duration": 0}
+    images, problems = workshop.images_for([video] * 4 + [photo])
+    assert len(images) == workshop.MAX_IMAGES and not problems
+    assert workshop.describe([video, photo]) == "1 张照片/截图，1 段视频（3 秒）"
+    assert files

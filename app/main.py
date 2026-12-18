@@ -1,7 +1,7 @@
 """网页后台 + 定时任务 + Messenger webhook。
 
 启动：uvicorn app.main:app --host 0.0.0.0 --port 8000
-页面：/ 帖子  /posts/{id} 单条帖子  /assets 素材  /inbox 收件箱  /comments 评论  /clients 店铺  /ai AI 生成
+页面：/ 帖子  /posts/{id} 单条帖子  /workshop 文案（内容工坊）  /assets 素材  /inbox 收件箱  /comments 评论  /clients 店铺  /ai AI 生成
 """
 import json
 import logging
@@ -21,7 +21,8 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import ai, autopilot, comments, config, connections, db, facebook, media, messenger, publisher, studio, tiktok
+from . import (ai, autopilot, comments, config, connections, db, facebook, media, messenger, publisher, studio, tiktok,
+               workshop)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("autopost")
@@ -377,6 +378,88 @@ def music_delete(name: str = Form(...), client_id: int = Form(0)):
     return redirect(f"/assets?client_id={client_id}" if client_id else "/assets", msg="已删除")
 
 
+# ---------------------------------------------------------------- 内容工坊
+PACK_LABEL = {"working": "生成中", "done": "完成", "failed": "失败"}
+templates.env.globals.update(PACK_LABEL=PACK_LABEL)
+
+
+@app.get("/workshop", response_class=HTMLResponse)
+def workshop_page(request: Request, client_id: int | None = None):
+    clients = db.list_clients()
+    if not clients:
+        return redirect("/clients", err="先添加一个店铺")
+    client_id = client_id if any(c["id"] == client_id for c in clients) else clients[0]["id"]
+    packs = db.list_packs(client_id)
+    thumbs = {a["id"]: a for a in db.get_assets(sorted({i for p in packs for i in p["asset_ids"][:4]}))}
+    return render(request, "workshop.html", clients=clients, client_id=client_id, packs=packs, thumbs=thumbs)
+
+
+@app.post("/workshop")
+async def workshop_create(client_id: int = Form(...), note: str = Form(""), asset_ids: list[int] = Form([]),
+                          files: list[UploadFile] = File([])):
+    if not db.get_client(client_id):
+        raise HTTPException(404)
+    back = f"/workshop?client_id={client_id}"
+    if not ai.enabled():
+        return redirect(back, err="还没配置 AI：请在 .env 里填 AI_BASE_URL、AI_API_KEY、AI_MODEL")
+    try:
+        names = await save_uploads(files)
+    except ValueError as e:
+        return redirect(back, err=str(e))
+    ids, errors = list(asset_ids), []
+    for name in names:  # 上传的素材也进素材库，以后剪视频能用
+        try:
+            ids.append(studio.add_asset(client_id, name))
+        except ValueError as e:
+            errors.append(str(e))
+    if errors and not ids:
+        return redirect(back, err="；".join(errors)[:300])
+    try:
+        pack_id = workshop.create(client_id, ids, note)
+    except ValueError as e:
+        return redirect(back, err=str(e))
+    return redirect(f"/workshop/{pack_id}", err="；".join(errors)[:300])
+
+
+@app.get("/workshop/{pack_id}", response_class=HTMLResponse)
+def pack_page(request: Request, pack_id: int):
+    pack = db.get_pack(pack_id)
+    if not pack:
+        raise HTTPException(404)
+    return render(request, "pack.html", pack=pack, client=db.get_client(pack["client_id"]),
+                  assets=db.get_assets(pack["asset_ids"]))
+
+
+@app.post("/workshop/{pack_id}/redo")
+def pack_redo(pack_id: int, feedback: str = Form(""), remember: str = Form("")):
+    if not db.get_pack(pack_id):
+        raise HTTPException(404)
+    if not workshop.redo(pack_id, feedback, bool(remember)):
+        return redirect(f"/workshop/{pack_id}", err="正在生成，稍等")
+    return redirect(f"/workshop/{pack_id}", msg="已记住这条要求" if feedback.strip() and remember else "")
+
+
+@app.post("/workshop/{pack_id}/draft")
+def pack_draft(pack_id: int, platform: str = Form(...), text: str = Form(...)):
+    pack = db.get_pack(pack_id)
+    if not pack or platform not in ("facebook", "tiktok"):
+        raise HTTPException(404)
+    files = workshop.post_media(db.get_assets(pack["asset_ids"]), platform)
+    if platform == "tiktok" and not files:
+        return redirect(f"/workshop/{pack_id}", err="TikTok 要有视频或照片")
+    post_id = db.create_post(pack["client_id"], text.strip(), files, [platform], None, "draft",
+                             source="workshop")
+    return redirect(f"/posts/{post_id}", msg="已存成草稿")
+
+
+@app.post("/workshop/{pack_id}/delete")
+def pack_delete(pack_id: int):
+    pack = db.get_pack(pack_id)
+    if pack:
+        db.delete_pack(pack_id)
+    return redirect(f"/workshop?client_id={pack['client_id']}" if pack else "/workshop", msg="已删除")
+
+
 # ---------------------------------------------------------------- AI 生成
 @app.get("/ai", response_class=HTMLResponse)
 def ai_page(request: Request, client_id: int | None = None):
@@ -432,13 +515,13 @@ def update_client(client_id: int, name: str = Form(...), description: str = Form
                   reply_instructions: str = Form(""), away_message: str = Form(""),
                   comment_reply: str = Form(""), comment_public: str = Form(""), comment_dm: str = Form(""),
                   autopilot_on: str = Form("", alias="autopilot"), auto_times: str = Form("11:45, 19:30"),
-                  auto_topics: str = Form(""), tt_mode: str = Form("auto")):
+                  auto_topics: str = Form(""), tt_mode: str = Form("auto"), style_notes: str = Form("")):
     data = {"name": name.strip(), "description": description, "languages": languages, "tone": tone,
             "fb_page_id": fb_page_id.strip(), "auto_reply": 1 if auto_reply else 0,
             "reply_instructions": reply_instructions, "away_message": away_message,
             "comment_reply": 1 if comment_reply else 0, "comment_public": comment_public,
             "comment_dm": comment_dm, "autopilot": 1 if autopilot_on else 0, "auto_times": auto_times.strip(),
-            "auto_topics": auto_topics.strip(), "tt_mode": tt_mode if tt_mode in ("auto", "direct", "inbox") else "auto"}
+            "auto_topics": auto_topics.strip(), "style_notes": style_notes.strip(), "tt_mode": tt_mode if tt_mode in ("auto", "direct", "inbox") else "auto"}
     try:
         autopilot.parse_times(auto_times)
     except ValueError as e:

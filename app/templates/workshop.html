@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}文案{% endblock %}
+{% block content %}
+<div class="head">
+  <h1>文案</h1>
+  {% if clients|length > 1 %}
+  <form method="get">
+    <select name="client_id" onchange="this.form.submit()" aria-label="店铺">
+      {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if c.id == client_id }}>{{ c.name }}</option>{% endfor %}
+    </select>
+  </form>
+  {% endif %}
+  {% if not ai_enabled() %}<span class="status s-failed">没有配置 AI</span>{% endif %}
+</div>
+
+<form class="composer maker" method="post" action="/workshop" enctype="multipart/form-data">
+  <input type="hidden" name="client_id" value="{{ client_id }}">
+  <textarea name="note" aria-label="说明"></textarea>
+  <div class="foot">
+    <input type="file" name="files" multiple accept="image/*,video/*" aria-label="选择照片、截图或视频">
+    <a class="btn quiet" href="/assets?client_id={{ client_id }}">素材库</a>
+    <button class="primary" {{ 'disabled' if not ai_enabled() }}>生成</button>
+  </div>
+</form>
+
+<div class="list">
+  {% for p in packs %}
+  <a class="item" href="/workshop/{{ p.id }}">
+    <div class="pack-thumbs">
+      {% for i in p.asset_ids[:4] %}{% if thumbs.get(i) %}<img src="/media/{{ thumb_name(thumbs[i].file) }}" alt="">{% endif %}{% endfor %}
+    </div>
+    <div class="body">
+      <div class="title">{{ p.note or (p.result.facebook[0].text.split('\n')[0] if p.result else '—') }}</div>
+      <div class="meta">{{ p.created_at|short }}{{ ' · %d 个素材' % p.asset_ids|length if p.asset_ids }}</div>
+    </div>
+    <span class="status s-pack-{{ p.status }}">{{ PACK_LABEL[p.status] }}</span>
+  </a>
+  {% else %}
+  <div class="empty">还没有</div>
+  {% endfor %}
+</div>
+{% endblock %}

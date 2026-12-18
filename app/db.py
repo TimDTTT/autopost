@@ -99,6 +99,20 @@ CREATE TABLE IF NOT EXISTS auto_slots (
     created_at TEXT NOT NULL,
     PRIMARY KEY (client_id, slot)
 );
+CREATE TABLE IF NOT EXISTS packs (       -- 内容工坊：一组素材 → 两个平台的文案
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    asset_ids TEXT DEFAULT '[]',
+    note TEXT DEFAULT '',          -- 店家的说明
+    status TEXT NOT NULL,          -- working / done / failed
+    result TEXT DEFAULT '',        -- JSON，见 ai.content_pack
+    error TEXT DEFAULT '',
+    feedback TEXT DEFAULT '',      -- 最近一次重写的意见
+    vision INTEGER DEFAULT 0,      -- 模型看到图片了没有
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_packs_client ON packs(client_id, id);
 CREATE TABLE IF NOT EXISTS oauth_states (
     state TEXT PRIMARY KEY,
     client_id INTEGER NOT NULL,
@@ -112,7 +126,7 @@ CLIENT_FIELDS = [
     "auto_reply", "reply_instructions", "away_message",
     "comment_reply", "comment_public", "comment_dm",
     "fb_status", "fb_error", "fb_page_name", "fb_checked_at", "tt_status", "tt_error", "tt_checked_at",
-    "tt_mode", "autopilot", "auto_times", "auto_topics", "auto_note",
+    "tt_mode", "autopilot", "auto_times", "auto_topics", "auto_note", "style_notes",
 ]
 
 # 旧数据库升级时补上的字段
@@ -135,6 +149,7 @@ CLIENT_MIGRATIONS = {
     "auto_times": "TEXT DEFAULT '11:45, 19:30'",
     "auto_topics": "TEXT DEFAULT ''",
     "auto_note": "TEXT DEFAULT ''",      # 自动运营为什么没在工作
+    "style_notes": "TEXT DEFAULT ''",    # 写文案的要求，内容工坊里“记住”的意见也存这里
 }
 
 POST_MIGRATIONS = {
@@ -180,6 +195,7 @@ def init():
             c.execute("INSERT INTO results (post_id, platform, ok, remote_id, error, created_at) VALUES (?,?,?,?,?,?)",
                       (r["id"], "render", 0, "", "剪辑时服务重启了，请重新生成", now_utc()))
         c.execute("UPDATE posts SET status='failed' WHERE status='rendering'")
+        c.execute("UPDATE packs SET status='failed', error='生成时服务重启了，请重写' WHERE status='working'")
 
 
 # ---------- clients ----------
@@ -519,3 +535,53 @@ def count_slots(client_id: int) -> int:
 def count_assets(client_id: int) -> int:
     with connect() as c:
         return c.execute("SELECT COUNT(*) FROM assets WHERE client_id=?", (client_id,)).fetchone()[0]
+
+
+# ---------- 内容工坊 ----------
+def _pack_row(r) -> dict:
+    d = dict(r)
+    d["asset_ids"] = json.loads(d.get("asset_ids") or "[]")
+    d["result"] = json.loads(d["result"]) if d.get("result") else None
+    return d
+
+
+def create_pack(client_id: int, asset_ids: list[int], note: str) -> int:
+    now = now_utc()
+    with connect() as c:
+        cur = c.execute("INSERT INTO packs (client_id, asset_ids, note, status, created_at, updated_at)"
+                        " VALUES (?,?,?,?,?,?)", (client_id, json.dumps(asset_ids), note, "working", now, now))
+        return cur.lastrowid
+
+
+def get_pack(pack_id: int):
+    with connect() as c:
+        r = c.execute("SELECT * FROM packs WHERE id=?", (pack_id,)).fetchone()
+        return _pack_row(r) if r else None
+
+
+def list_packs(client_id: int, limit: int = 50):
+    with connect() as c:
+        rows = c.execute("SELECT * FROM packs WHERE client_id=? ORDER BY id DESC LIMIT ?", (client_id, limit))
+        return [_pack_row(r) for r in rows]
+
+
+def update_pack(pack_id: int, **fields):
+    if "result" in fields and not isinstance(fields["result"], str):
+        fields["result"] = json.dumps(fields["result"], ensure_ascii=False)
+    fields["updated_at"] = now_utc()
+    with connect() as c:
+        sets = ", ".join(f"{k}=?" for k in fields)
+        c.execute(f"UPDATE packs SET {sets} WHERE id=?", [*fields.values(), pack_id])
+
+
+def start_pack(pack_id: int) -> bool:
+    """原子地把一条不在生成中的改成 working；已经在生成返回 False（防止连点两次）。"""
+    with connect() as c:
+        cur = c.execute("UPDATE packs SET status='working', error='', updated_at=? WHERE id=? AND status!='working'",
+                        (now_utc(), pack_id))
+        return cur.rowcount == 1
+
+
+def delete_pack(pack_id: int):
+    with connect() as c:
+        c.execute("DELETE FROM packs WHERE id=?", (pack_id,))

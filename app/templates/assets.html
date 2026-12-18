@@ -13,6 +13,7 @@
   {% if not ffmpeg_ok %}<span class="status s-failed">没有 ffmpeg</span>
   {% elif not fonts_ok %}<span class="status s-partial">缺字体</span>
   {% elif not shaping_ok %}<span class="status s-partial">缺 libraqm</span>{% endif %}
+  {% if ai_enabled() %}<button form="make" formaction="/workshop" {{ 'disabled' if not assets }}>写文案</button>{% endif %}
   {% if ffmpeg_ok %}<button class="primary" form="make" {{ 'disabled' if not assets }}>生成视频</button>{% endif %}
 </div>
 
